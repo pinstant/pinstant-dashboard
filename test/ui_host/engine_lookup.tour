@@ -1,0 +1,16 @@
+W:1500
+L:engine-gone=a2600
+L:engine-delay=1200
+W:300
+L:store-page=dev.homebrew.spacelanes
+W:900
+F:725
+K:OK
+W:300
+L:toasts=0
+L:pages=1
+D:engine_looking
+W:1500
+L:pages=2
+L:toasts=0
+S:end

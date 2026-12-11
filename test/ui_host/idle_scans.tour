@@ -1,0 +1,15 @@
+W:3000
+L:scan-mark
+W:10000
+L:scans<=1
+K:RIGHT
+W:400
+K:LEFT
+W:3000
+L:scans<=1
+L:scan-mark
+L:inbox=1
+W:500
+L:scans>=1
+L:scans<=1
+S:end

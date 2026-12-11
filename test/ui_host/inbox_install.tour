@@ -1,0 +1,13 @@
+E:dashboard.settings.storage
+W:600
+L:inbox=2
+W:400
+F:622
+W:200
+K:OK
+W:2500
+L:no-dialog
+D:inbox_done
+K:DOWN
+W:300
+S:after

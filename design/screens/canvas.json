@@ -1,0 +1,98 @@
+{
+ "v": 3,
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-05T12:19:24Z"
+ },
+ "title": "Pinstant dashboard",
+ "launch": {
+  "view": "canvas"
+ },
+ "pages": [],
+ "boards": {
+  "Main.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "1 \u00b7 Home"
+  },
+  "Games.dc.html": {
+   "x": 2000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "2 \u00b7 Games"
+  },
+  "Details.dc.html": {
+   "x": 4000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "3 \u00b7 Game details"
+  },
+  "Store.dc.html": {
+   "x": 6000,
+   "y": 0,
+   "w": 1920,
+   "h": 1080,
+   "title": "4 \u00b7 Store"
+  },
+  "Settings.dc.html": {
+   "x": 0,
+   "y": 1200,
+   "w": 1920,
+   "h": 1080,
+   "title": "5 \u00b7 Settings \u203a Game card + Format"
+  },
+  "CardSetup.dc.html": {
+   "x": 2000,
+   "y": 1200,
+   "w": 1920,
+   "h": 1080,
+   "title": "6 \u00b7 Card isn't set up"
+  },
+  "SignIn.dc.html": {
+   "x": 4000,
+   "y": 1200,
+   "w": 1920,
+   "h": 1080,
+   "title": "7 \u00b7 Sign in"
+  },
+  "InGame.dc.html": {
+   "x": 6000,
+   "y": 1200,
+   "w": 1920,
+   "h": 1080,
+   "title": "8 \u00b7 In-game overlay"
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "Games.dc.html",
+  "Details.dc.html",
+  "Store.dc.html",
+  "Settings.dc.html",
+  "CardSetup.dc.html",
+  "SignIn.dc.html",
+  "InGame.dc.html"
+ ],
+ "notes": {
+  "title": {
+   "x": 0,
+   "y": -320,
+   "text": "pinstant dashboard \u00b7 1920\u00d71080 TV mockups",
+   "kind": "title1",
+   "maxW": 7920
+  }
+ },
+ "designSystems": [
+  {
+   "title": "pinstant",
+   "namespace": "pinstant",
+   "artifact": "https://claude.ai/artifact/NAGNEj7vk6RJLFcNAhzarQ",
+   "version": "1796474630-2eb1",
+   "copiedAt": "2026-12-05T12:45:00Z"
+  }
+ ]
+}

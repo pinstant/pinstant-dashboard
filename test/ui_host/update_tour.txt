@@ -1,0 +1,15 @@
+W:1500
+K:TAB
+K:RIGHT
+W:800
+F:1202
+W:200
+H:0C
+W:2500
+D:upd_page
+K:OK
+W:2500
+D:upd_failed
+K:OK
+W:1200
+D:upd_retry

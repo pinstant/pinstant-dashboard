@@ -1,0 +1,57 @@
+{
+  "sdk": "1.0.0",
+  "manifest": {
+    "id": "org.pinstant.test.dashbench",
+    "title": "Dash bench",
+    "version": 1,
+    "version_name": "1.0.0",
+    "creator": {
+      "id": "pinstant",
+      "name": "Pinstant"
+    },
+    "category": "Sample",
+    "age_rating": {
+      "system": "PEGI",
+      "value": 3
+    },
+    "description": "Test tool: the dashboard's drawing code with stand-in data, timing the GPU per screen and look. Writes a table to the log. Touches none of the console's settings or storage.",
+    "license": "GPL-2.0-only",
+    "links": [],
+    "media": {
+      "icon": "media/icon.png",
+      "hero": "media/hero.png",
+      "logo": "media/logo.png",
+      "card": "media/card.png",
+      "cover": "media/cover.png"
+    }
+  },
+  "build": {
+    "sources": [
+      "src/*.c",
+      "../../src/ui/ui.c",
+      "../../src/ui/ui_gfx.c",
+      "../../src/ui/ui_atlas.c",
+      "../../src/ui/ui_logos.c",
+      "../../src/ui/ui_qr.c",
+      "../../src/ui/ui_mock_shell.c"
+    ],
+    "include": [
+      "../../src",
+      "../../src/ui"
+    ],
+    "libs": [
+      "pgl"
+    ],
+    "defines": [
+      "UI_STUB_DATA=1",
+      "DASH_VERSION=\"bench\""
+    ],
+    "cflags": [
+      "-Wall",
+      "-Wno-unused-function",
+      "-Wno-unused-parameter"
+    ],
+    "stack_size": 1048576,
+    "data": []
+  }
+}

@@ -1,0 +1,15 @@
+W:1500
+K:TAB
+K:RIGHT
+W:800
+F:1201
+W:300
+K:OK
+W:900
+D:sw_a
+K:OK
+W:700
+D:sw_b
+K:OK
+W:700
+D:sw_c

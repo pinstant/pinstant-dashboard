@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pinstant in-game menu</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="/_blob/88f6f826945cad76c67f91bd781427ba">
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:ital,wght@0,500;0,700;1,800&display=swap">
+<style>
+body{margin:0;background:#0d0b10}
+a{color:#c55a81}a:hover{color:#e07aa0}
+</style>
+</helmet>
+<div class="ps" style="position: relative; width: 1920px; height: 1080px; overflow: hidden; background: #0d0b10; color: #ffffff; font-family: 'Plus Jakarta Sans', system-ui, sans-serif">
+<div class="ps-art ps-art--quake" style="position: absolute; inset: 0"></div>
+<div aria-hidden="true" style="position: absolute; left: 1100px; top: 300px; width: 300px; height: 300px; border-radius: 50%; background: radial-gradient(circle, rgba(255,106,26,0.5), rgba(255,106,26,0) 70%)"></div>
+<div style="position: absolute; inset: 0; background: rgba(5,4,7,0.55)"></div>
+<aside role="dialog" aria-label="Game menu" style="position: absolute; left: 96px; top: 54px; bottom: 54px; width: 680px; padding: 36px; border-radius: 32px; background: rgba(23,20,28,0.82); backdrop-filter: blur(24px); box-shadow: 0 32px 80px rgba(0,0,0,0.6); display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; gap: 20px; align-items: center">
+<div class="ps-art ps-art--quake ps-icon" style="width: 80px; height: 80px"></div>
+<div style="flex: 1"><div style="font-size: 36px; font-weight: 700; line-height: 42px">Quake</div><div style="font-size: 20px; color: #b8b2c0">42 min this session · paused</div></div>
+<div style="display: flex; gap: 14px; align-items: center; font-size: 24px"><svg style="color: #48c78e" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v5M5 14v-3h14v3"></path><path d="M3 14h4v6H3zM10 14h4v6h-4zM17 14h4v6h-4z"></path></svg><svg style="color: #48c78e" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 18.5h10a4 4 0 0 0 .6-7.95A6 6 0 0 0 6.2 9.6 4.5 4.5 0 0 0 7 18.5z"></path><path d="M9.3 13.6l2 2 3.6-3.7"></path></svg><span class="ps-clock">19:42</span></div></div>
+<button class="ps-btn ps-btn--primary ps-focus" style="height: 96px; justify-content: flex-start; padding: 0 28px; gap: 18px; width: 100%; text-align: left"><svg style="font-size: 36px" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 4.8v14.4a.8.8 0 0 0 1.2.7l11.4-7.2a.8.8 0 0 0 0-1.4L8.7 4.1a.8.8 0 0 0-1.2.7z"></path></svg><span><span style="display: block; font-size: 28px; line-height: 34px">Resume</span><span class="ps-btn-sub">Back to the game</span></span></button>
+<button class="ps-btn " style="height: 96px; justify-content: flex-start; padding: 0 28px; gap: 18px; width: 100%; text-align: left"><svg style="font-size: 36px" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"></path></svg><span><span style="display: block; font-size: 28px; line-height: 34px">Suspend &amp; go home</span><span class="ps-btn-sub">Keeps your place</span></span></button>
+<button class="ps-btn " style="height: 96px; justify-content: flex-start; padding: 0 28px; gap: 18px; width: 100%; text-align: left"><svg style="font-size: 36px" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v8M6.3 6.6a8 8 0 1 0 11.4 0"></path></svg><span><span style="display: block; font-size: 28px; line-height: 34px">Quit game</span><span class="ps-btn-sub">Asks first: “Quit Quake? Unsaved progress will be lost.”</span></span></button>
+<div style="display: flex; gap: 12px"><button class="ps-btn ps-btn--sm" style="flex: 1; padding: 0 16px; font-size: 20px"><svg style="font-size: 24px" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3.2l2-3h5.6l2 3H20v11H4z"></path><circle cx="12" cy="13" r="3.5"></circle></svg>Screenshot</button><button class="ps-btn ps-btn--sm" style="flex: 1; padding: 0 16px; font-size: 20px"><svg style="font-size: 24px" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 10h8v6a4 4 0 0 1-8 0zM9.5 10V8a2.5 2.5 0 0 1 5 0v2M3.5 13h4.5M16 13h4.5M5 19l3-2M19 19l-3-2M5 7.5l3 2.5M19 7.5l-3 2.5"></path></svg>Debug <span style="color: #b8b2c0; font-weight: 500">Off</span></button><button class="ps-btn ps-btn--sm" style="flex: 1; padding: 0 16px; font-size: 20px"><svg style="font-size: 24px" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"></circle><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"></path></svg>Settings</button></div>
+<div style="display: flex; align-items: center; gap: 12px; margin-top: 6px; font-size: 22px; font-weight: 700; color: #b8b2c0">Social <span class="ps-badge" style="height: 28px; font-size: 16px">Coming soon</span></div>
+<div style="display: flex; gap: 16px; align-items: center; padding: 12px 18px; border-radius: 16px; background: rgba(37,33,43,0.6); font-size: 22px"><svg style="font-size: 28px; color: #b8b2c0" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"></circle><path d="M2.5 20c1.2-3.5 3.6-5.2 6.5-5.2s5.3 1.7 6.5 5.2"></path><path d="M15.5 4.8a3.5 3.5 0 0 1 0 6.6M18 14.8c1.7.7 2.9 2.4 3.5 5.2"></path></svg><span style="flex: 1">Friends <span style="color: #b8b2c0">· 3 online</span></span></div><div style="display: flex; gap: 16px; align-items: center; padding: 12px 18px; border-radius: 16px; background: rgba(37,33,43,0.6); font-size: 22px"><svg style="font-size: 28px; color: #b8b2c0" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9.5L4 20.5z"></path></svg><span style="flex: 1">Messages <span style="color: #b8b2c0">· 2 new</span></span></div><div style="display: flex; gap: 16px; align-items: center; padding: 12px 18px; border-radius: 16px; background: rgba(37,33,43,0.6); font-size: 22px"><svg style="font-size: 28px; color: #b8b2c0" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="8" r="4"></circle><path d="M2.5 21c1.5-4 4.3-6 7.5-6s6 2 7.5 6M19 7v6M16 10h6"></path></svg><span style="flex: 1">Invite to game <span style="color: #b8b2c0">· send a join code</span></span></div>
+</aside>
+<section aria-label="Multiplayer session (vision)" style="position: absolute; right: 96px; top: 180px; width: 640px; padding: 36px; border-radius: 32px; background: rgba(23,20,28,0.82); backdrop-filter: blur(24px); box-shadow: 0 32px 80px rgba(0,0,0,0.6); display: flex; flex-direction: column; gap: 18px">
+<div style="display: flex; justify-content: space-between; align-items: center"><h2 style="margin: 0; font-size: 32px">Multiplayer session</h2><span class="ps-badge" style="height: 30px; font-size: 16px"><svg class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M12 2.5l2 6.2 6.5 1.8-6.5 1.8-2 6.2-2-6.2L3.5 10.5 10 8.7z"></path><path d="M19 16v5M16.5 18.5h5"></path></svg>Vision</span></div>
+<div style="display: flex; gap: 20px; align-items: center; padding: 18px 22px; border-radius: 20px; background: #0d0b10"><div style="flex: 1"><div style="font-size: 18px; color: #b8b2c0">Join code</div><div style="font-size: 56px; line-height: 64px; font-weight: 700; letter-spacing: .08em">QK-4821</div></div><span style="font-size: 20px; color: #b8b2c0">Deathmatch · E1M1<br>3 of 4 players</span></div>
+<div style="display: flex; gap: 16px; align-items: center; padding: 14px 18px; border-radius: 16px; background: #25212b; font-size: 22px"><span class="ps-avatar ">JM</span><span style="flex: 1; font-weight: 700">the project owner <span style='color: #b8b2c0; font-weight: 500'>· host</span></span><span style="display: flex; gap: 8px; align-items: center; color: #48c78e; font-weight: 700"><svg style="font-size: 28px" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M8 12.3l2.8 2.8L16.2 9.6"></path></svg>Ready</span></div><div style="display: flex; gap: 16px; align-items: center; padding: 14px 18px; border-radius: 16px; background: #25212b; font-size: 22px"><span class="ps-avatar ps-avatar--b">MO</span><span style="flex: 1; font-weight: 700">Mo</span><span style="display: flex; gap: 8px; align-items: center; color: #48c78e; font-weight: 700"><svg style="font-size: 28px" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M8 12.3l2.8 2.8L16.2 9.6"></path></svg>Ready</span></div><div style="display: flex; gap: 16px; align-items: center; padding: 14px 18px; border-radius: 16px; background: #25212b; font-size: 22px"><span class="ps-avatar ps-avatar--c">AV</span><span style="flex: 1; font-weight: 700">Ava</span><span style="display: flex; gap: 8px; align-items: center; color: #b8b2c0"><svg style="font-size: 26px" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 7v5l3.2 2"></path></svg>Not ready</span></div>
+<div style="display: flex; gap: 16px; align-items: center; padding: 14px 18px; border-radius: 16px; outline: 2px dashed #39333f; outline-offset: -2px; font-size: 22px; color: #b8b2c0"><svg style="font-size: 28px" class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>Waiting for a player…</div>
+<div style="display: flex; gap: 14px; margin-top: 6px"><button class="ps-btn ps-btn--primary" style="flex: 1"><svg class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.5 4.8v14.4a.8.8 0 0 0 1.2.7l11.4-7.2a.8.8 0 0 0 0-1.4L8.7 4.1a.8.8 0 0 0-1.2.7z"></path></svg>Start</button><button class="ps-btn"><svg class="ps-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="8" r="4"></circle><path d="M2.5 21c1.5-4 4.3-6 7.5-6s6 2 7.5 6M19 7v6M16 10h6"></path></svg>Invite</button></div>
+</section>
+<footer class="ps-hints" style="position: absolute; left: 0; right: 0; bottom: 30px; z-index: 5"><span><span class="ps-key">↵</span>Select</span><span><span class="ps-key">Esc</span>Resume</span><span><span class="ps-key">Home</span>Close</span></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview": {"width": 1920, "height": 1080}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>

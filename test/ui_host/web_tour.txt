@@ -1,0 +1,14 @@
+W:1500
+X:install,com.orbit.echocaves,1
+W:300
+D:web_install_notice
+W:3000
+W:6000
+D:web_installed
+X:install,com.idsoftware.quake,1
+W:300
+X:launch,dev.nobody.nothing
+W:300
+X:launch,com.idsoftware.quake
+W:500
+S:after_launch

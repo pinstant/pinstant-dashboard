@@ -1,0 +1,77 @@
+{
+  "sdk": "1.0.0",
+  "manifest": {
+    "id": "org.pinstant.dashboard",
+    "title": "Pinstant Dashboard",
+    "version": 29,
+    "version_name": "2026.12.11",
+    "creator": {
+      "id": "pinstant",
+      "name": "Pinstant"
+    },
+    "category": "System",
+    "age_rating": {
+      "system": "PEGI",
+      "value": 3
+    },
+    "description": "The Pinstant dashboard: native Games, Emulated games grouped under each system wordmark, Apps, Store and Settings. Installs, updates and launches games, manages suspends and cloud saves, and offers developer-mode controls.",
+    "license": "GPL-2.0-only",
+    "links": [
+      {
+        "type": "source",
+        "url": "https://pinstant.ezmuze.co.uk/files/source/SOURCE.md"
+      }
+    ],
+    "media": {
+      "icon": "media/icon.png",
+      "hero": "media/hero.png",
+      "logo": "media/logo.png",
+      "card": "media/card.png",
+      "cover": "media/cover.png"
+    },
+    "type": "shell",
+    "permissions": [
+      "storage.all",
+      "apps.manage",
+      "net",
+      "saves.all",
+      "system"
+    ],
+    "channel": "dev"
+  },
+  "build": {
+    "sources": [
+      "src/*.c",
+      "src/ui/ui.c",
+      "src/ui/ui_gfx.c",
+      "src/ui/ui_atlas.c",
+      "src/ui/ui_logos.c",
+      "src/ui/ui_qr.c"
+    ],
+    "include": [
+      "src",
+      "src/ui"
+    ],
+    "libs": [
+      "pgl",
+      "pinshell",
+      "pinhttp",
+      "pinsys"
+    ],
+    "defines": [
+      "DASH_VERSION=\"29\""
+    ],
+    "cflags": [
+      "-Wall",
+      "-Wno-unused-function",
+      "-Wno-unused-parameter"
+    ],
+    "stack_size": 1048576,
+    "data": [],
+    "licenses": [
+      "LICENSE",
+      "src/ui/fonts/OFL.txt"
+    ]
+  },
+  "sdk_min": "1.0.0-rc17"
+}
