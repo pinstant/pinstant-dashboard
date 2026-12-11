@@ -1,0 +1,11 @@
+# Bumpers round the ends of the tab bar, as in the mini-dash
+W:3000
+K:TPREV
+W:1500
+Z:1,5
+K:TNEXT
+W:1500
+Z:1,0
+K:TNEXT
+W:1500
+Z:1,1

@@ -2,7 +2,7 @@
 // every frame's rectangle is a legal display-plane destination and the
 // motion goes one way from the card to the screen (and back).
 //   cc -O2 -Wall -o /tmp/morph_test test/ui_host/morph_test.c -lm && /tmp/morph_test
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include <stdio.h>
 #include <math.h>
 #include "../../src/ui/ui_morph.h"

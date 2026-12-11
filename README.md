@@ -42,7 +42,7 @@ The host harness generates capture files and can replay test/ui_host/*.tour scri
 
 ## License
 
-Dashboard code is GPL-2.0-only for the packaged shell. See LICENSE and src/ui/fonts/OFL.txt. Third-party files retain their original notices. The original UI history and wrapper history have both been imported as Git ancestry, not flattened.
+Dashboard code is GPL-2.0-or-later (it links no GPL-2.0-only code; the console OS image that bundles it is GPL-2.0-only as a whole, because of parts of the kernel). See LICENSE and src/ui/fonts/OFL.txt. Third-party files retain their original notices. The original UI history and wrapper history have both been imported as Git ancestry, not flattened.
 
 ## Large libraries and artwork streaming
 
@@ -57,6 +57,23 @@ Live view (stills of suspended games and the card-to-screen morph, `src/ui/ui_mo
 Live view and Store Bridge together (`test/ui_host/seam_*_tour.txt`): the live-view mock and the bridge mock in one run, each feature's own tour replayed after the other's state is set up (`seam_live_then_bridge`, `seam_bridge_then_live`, `seam_live_then_chips`, `seam_still_then_susp`). They must print no `FAIL` line. Host-tested only.
 
 Regression: `python test/ui/test_thumbnail_streaming.py`, `python test/ui/test_art_budget.py`, and `PINSTANT_UI_LARGE_LIBRARY=1200 /tmp/uih/ui_host /tmp/uih/out test/ui_host/large_library.tour`.
+
+## Lists
+
+`src/ui/ui_list.h` is the dashboard's list: many rows of one layout in a scrolling panel, for what used to be a stack of row buttons down a page. It lives in the dashboard, not the SDK: the SDK's shell library (`libpinshell`) carries data, not widgets, and the list is built from this UI's own pieces (focus items, the ring, surfaces, type styles).
+
+- **Row:** picture or icon, title, a second line, an optional pill, a right-aligned value, a chevron when OK opens something. The owner fills a row in `get()`, which is called only for rows on screen.
+- **Virtualised:** a frame lays out the rows in the viewport plus two each side (and the focused row's neighbours). With 19 rows or 1 219 the Storage list lays out 8 to 12 rows a frame (`list_stress.tour`).
+- **Keys:** Up/Down as everywhere (rows are ordinary focus items, so the ring and the mouse work); PgUp/PgDn or the triggers move a page; Home/End; holding Up/Down speeds up to 2, 4, then 8 rows a step. The focused row is kept in view with the usual smooth scroll; a jump scrolls at most two viewports.
+- **Sections:** `header(i)` names a section starting at row i; the current one stays at the top while its rows scroll. A scrollbar shows when there is more than a viewport. Loading (`count < 0`), error and empty states are drawn by the list.
+- **Sorting and filtering** are the owner's: an order array over its data, built again only when something changed (`version`), never per frame. Nothing in the list reads the card; a row's picture comes from the texture cache, and a moving list asks for no new ones.
+- **Row actions:** OK on a row. For an installed thing that opens the menu it always had (Uninstall, Uninstall and delete its saves, Clear saves, Delete the suspended game, Move); `ulist()` also reports the extra-action key (pad X, keyboard R) for an owner that wants a second action.
+
+Used by Settings > Storage (everything installed, sort by size, name, kind or last played, filter by kind, then the card's actions and the other devices), Settings > Stores, and the links and third-party parts of the "Licence & links" page. An installed game's page has a "Manage" button that opens the same menu. Tours: `test/ui_host/list_tour.txt`, and `list_stress.tour` with `PINSTANT_UI_LARGE_LIBRARY=1200` (its `u:` steps assert how many rows a frame lays out and where the focus is, and time frames on the host).
+
+**Pages of installed things.** A game has its page; an engine, app, screen saver or store bridge has one too (`draw_item_page`): what it is, where it came from (a store, or sideloaded), version, size, licence and links, "Manage" for the action menu, and for an engine the systems it plays and a list of the installed games that run on it, each opening its page; where a system has several engines, a row leads to each of the others. Ways in: the I key on a Storage row or "Details" in its menu, I on a row of Settings > Engines, "Runs on" on a game's page, "On this console" on the store page of something installed, and `pinctl ui dashboard.details <id>`. Tour: `test/ui_host/item_tour.txt`.
+
+Not converted: Settings > Engines (each row is a Left/Right choice, which the list's rows are not; it still stops at the bottom of the screen), the dashboard version dialog (a short list inside a dialog), the screen saver chooser (a grid of previews).
 
 ## Look: glass and the focus highlight
 

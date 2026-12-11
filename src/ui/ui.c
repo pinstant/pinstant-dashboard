@@ -235,8 +235,11 @@ static const char *scr_name[SCR_N] = { "Home", "Games", "Emulated", "Apps", "Sto
 static int scr_shown(int s);
 static void stores_refresh(void);
 static float sys_dlg_body(int draw, float x, float y, float cw, int *clicked);
+enum { LIC_APP, LIC_STORE, LIC_SYSTEM };         // where a licence page's facts come from
 
-enum { PG_NONE, PG_GAME, PG_STORE_GAME, PG_CREATOR, PG_SIGNIN, PG_SHOT, PG_TOOLKIT, PG_SYSTEM, PG_LIBRARY };
+enum { PG_NONE, PG_GAME, PG_STORE_GAME, PG_CREATOR, PG_SIGNIN, PG_SHOT, PG_TOOLKIT, PG_SYSTEM, PG_LIBRARY,
+       PG_LICENCE, PG_LICTEXT,
+       PG_ITEM };                        // an installed engine, app, screen saver or store bridge: its own page         // licence and links of a game (page_t.shot: LIC_APP/STORE/SYSTEM), its full text
 typedef struct {
     int type;
     char id[65];
@@ -531,7 +534,7 @@ static int *gapp;                   // pin_shell_app_get index of games[i]
 #define MAXA MAXG
 static struct pin_app_info *apps;   // installed apps ("type": "app"), screensavers included
 static int *aapp, napps;            // their pin_shell_app_get index
-typedef struct { char id[65], title[64], type[8], category[32]; uint64_t size; } installed_t;
+typedef struct { char id[65], title[64], type[8], category[32]; uint64_t size; long last_played; int app; } installed_t;   // app: pin_shell_app_get index
 static installed_t *inst;   // everything installed but shells
 static int ninst;
 typedef struct { int game, count; float y; } floating_header_t;
@@ -737,6 +740,8 @@ static void refresh_games(void)
             snprintf(inst[ninst].title, sizeof inst[0].title, "%s", a->title);
             snprintf(inst[ninst].type, sizeof inst[0].type, "%s", a->type);
             snprintf(inst[ninst].category, sizeof inst[0].category, "%s", a->category);
+            inst[ninst].last_played = a->last_played;
+            inst[ninst].app = i;
             inst[ninst++].size = a->size_bytes;
         }
         if (!strcmp(a->type, "app")) {
@@ -1417,7 +1422,8 @@ static void versions_policy(void)
 enum { DLG_NONE, DLG_FOREIGN, DLG_UNREADABLE, DLG_FORMAT1, DLG_FORMAT2, DLG_PROGRESS,
        DLG_NEWER, DLG_CARD_ERROR, DLG_LAUNCH_ERR, DLG_SIGNOUT, DLG_INFO,
        DLG_STORE, DLG_STORE_REMOVE, DLG_ADD_STORE, DLG_VERSIONS, DLG_REMOTE,
-       DLG_APP, DLG_APP_CONFIRM, DLG_APP_JOB, DLG_SWITCH, DLG_PHONE, DLG_SAVES, DLG_CLOUD, DLG_DEVMODE, DLG_ADOPT_UPDATE };
+       DLG_APP, DLG_APP_CONFIRM, DLG_APP_JOB, DLG_SWITCH, DLG_PHONE, DLG_SAVES, DLG_CLOUD, DLG_DEVMODE, DLG_ADOPT_UPDATE,
+       DLG_QR };                         // a web link as a QR code (until there is a browser)
 static int dev_want;                       // DLG_DEVMODE: 1 turning developer mode on, 0 off
 const ui_storage_t *ui_storage;          // Settings > Storage (the shell sets it; NULL = not available)
 int (*ui_launch_quit_ok)(const char *id);  // launch, quitting a game that can't be suspended (NULL = not available)
@@ -1452,6 +1458,15 @@ static void fmt_size(char *b, int n, uint64_t v)
     else if (v >= (1ull << 20)) snprintf(b, (size_t)n, "%d MB", (int)((v + (1ull << 19)) >> 20));
     else snprintf(b, (size_t)n, "%d KB", (int)((v + 1023) >> 10));
 }
+// A game's or store item's size: "" when it is 0 (not known, e.g. a bridged
+// item whose source gives no size), never "0 KB". Free space keeps fmt_size.
+static void fmt_item_size(char *b, int n, uint64_t v)
+{
+    if (!v) { if (n > 0) b[0] = 0; return; }
+    fmt_size(b, n, v);
+}
+// " · " before a size that is there, nothing before an empty one
+static const char *size_sep(const char *sz) { return sz[0] ? " \xC2\xB7 " : ""; }
 
 // "5 min ago", "2 hours ago", "yesterday", "3 days ago", else the date.
 static void fmt_when(char *b, int n, int64_t t)
@@ -2121,6 +2136,9 @@ static void restore_panel_top(float *target, float min_x)
     *target = 0;
 }
 
+#include "ui_list.h"
+static unsigned frame_pressed;           // this frame's key presses (draw_frame), for the lists
+
 // ------------------------------------------------------------------ launching
 static void resume_id(const char *gid, const char *gtitle);
 static void resume_now(const char *gid, const char *gtitle);
@@ -2290,6 +2308,15 @@ static void launch_app(const char *id, const char *title)
         open_dlg(DLG_LAUNCH_ERR);
     }
 }
+// "Your saves changed since you suspended": only for a game that is on the
+// card. For the one held in memory the kernel's flag compares the save folder
+// with an older copy of the game on the card (it was resumed from there and
+// played on, and games write their settings as they stop), so it is set after
+// every Home press though nothing else touched the saves (seen on v29 with
+// Quake and Doom). What is in memory is the newest state there is.
+// (Kernel: applife_suspend_list keeps the card entry's flag when it marks
+// the entry in_ram; suspend_scan compares with the card header's digest.)
+static int susp_saves_ask(const ui_susp_t *s) { return s && s->saves_changed && !s->in_ram; }
 // The title of the game held in RAM (for "<game> can't be suspended").
 static void ram_title(char *t, size_t n)
 {
@@ -2308,7 +2335,7 @@ static void resume_id(const char *gid, const char *gtitle)
     snprintf(id, sizeof id, "%s", gid);
     snprintf(title, sizeof title, "%s", gtitle);
     const ui_susp_t *s = susp_of(id);
-    if (s && s->saves_changed && strcmp(saves_ok_id, id)) {   // ask every time (the user's rule): resume or start from the newer saves
+    if (susp_saves_ask(s) && strcmp(saves_ok_id, id)) {   // ask every time (the user's rule): resume or start from the newer saves
         snprintf(sw_id, sizeof sw_id, "%s", id);
         snprintf(sw_title, sizeof sw_title, "%s", title);
         snprintf(dlg_title, sizeof dlg_title, "Your saves changed since you suspended %s", title);
@@ -2800,7 +2827,7 @@ static void web_commands(void)
                 // a paused game that can't go to the card: the player decides at the console (DLG_SWITCH)
                 const ui_susp_t *wss = susp_of(w->game);
                 if (ck == UI_E_NOSUSPEND) web_report(w, UI_WEBST_BUSY, 0, "asking at the console: a paused game must quit first");
-                else if (wss && wss->saves_changed) web_report(w, UI_WEBST_BUSY, 0, "asking at the console: its saves changed since it was suspended");
+                else if (susp_saves_ask(wss)) web_report(w, UI_WEBST_BUSY, 0, "asking at the console: its saves changed since it was suspended");
                 else web_report(w, UI_WEBST_LAUNCHED, 0, 0);
                 char id[65], title[64];
                 snprintf(id, sizeof id, "%s", w->game);
@@ -3318,8 +3345,8 @@ static void draw_games(void)
             else if (!games[i].playable) b[nb++] = (badge_t){ BD_UPDATE, UI_ICON_UPDATE, "Needs an update" };
             nb += age_badge(&b[nb], ab, sizeof ab, games[i].age_system, games[i].age_value);
             f = game_tile(ID_GAME(i), lx, y, tw, games[i].id, games[i].title);
-            fmt_size(sz, sizeof sz, games[i].size_bytes);
-            snprintf(l1, sizeof l1, "%s \xC2\xB7 %s", games[i].category[0] ? games[i].category : "Game", sz);
+            fmt_item_size(sz, sizeof sz, games[i].size_bytes);
+            snprintf(l1, sizeof l1, "%s%s%s", games[i].category[0] ? games[i].category : "Game", size_sep(sz), sz);
             card_info(lx, y + th, tw, games[i].title, l1, b, nb, emulated(&games[i]) ? games[i].format : 0, games[i].format_name);
         }
         if (f) keep_visible(st, ly, ly + th + 80, CONTENT_TOP, HINT_Y);
@@ -3457,8 +3484,8 @@ static void draw_systems(void)
                 if (!games[i].playable) b[nb++] = (badge_t){ BD_UPDATE, UI_ICON_UPDATE, "Needs an update" };
                 nb += age_badge(&b[nb], age, sizeof age, games[i].age_system, games[i].age_value);
                 fo = game_tile(ID_GAME(i), lx, y, tw, games[i].id, games[i].title);
-                fmt_size(sz, sizeof sz, games[i].size_bytes);
-                snprintf(detail, sizeof detail, "%s \xC2\xB7 %s", games[i].category[0] ? games[i].category : "Game", sz);
+                fmt_item_size(sz, sizeof sz, games[i].size_bytes);
+                snprintf(detail, sizeof detail, "%s%s%s", games[i].category[0] ? games[i].category : "Game", size_sep(sz), sz);
                 card_info(lx, y + th, tw, games[i].title, detail, b, nb, 0, 0);
             }
             if (fo) keep_visible(st, ui_group_focus_top(ly, header_h), ly + th + 80, CONTENT_TOP, HINT_Y);
@@ -3526,8 +3553,8 @@ static void draw_system_page(page_t *p)
             badge_t b[1];
             int nb = age_badge(&b[0], ab, sizeof ab, games[i].age_system, games[i].age_value);
             fo = game_tile(ID_GAME(i), lx, yy, tw, games[i].id, games[i].title);
-            fmt_size(sz, sizeof sz, games[i].size_bytes);
-            snprintf(l1, sizeof l1, "%s \xC2\xB7 %s", games[i].category[0] ? games[i].category : "Game", sz);
+            fmt_item_size(sz, sizeof sz, games[i].size_bytes);
+            snprintf(l1, sizeof l1, "%s%s%s", games[i].category[0] ? games[i].category : "Game", size_sep(sz), sz);
             card_info(lx, yy + th, tw, games[i].title, l1, b, nb, 0, 0);
         }
         if (fo) keep_visible(st, ly, ly + th + 80, CONTENT_TOP, HINT_Y);
@@ -3556,15 +3583,30 @@ static void request_store_update(const struct pin_store_game *game)
         else toast(TO_WARN,UI_ICON_ALERT,"Update not started","Check the app's original store and try again");
         return;
     }
-    stores_refresh();int selected=store_pick;
-    if(selected<0&&nstores_on==1)for(int i=0;i<nstores;i++)if(stores[i].enabled){selected=i;break;}
+    stores_refresh();int selected=store_pick,from=installed_version(game->id);
     struct pin_store_info store;struct pin_store_detail detail;
-    if(selected<0||pin_shell_store_info(selected,&store)||!store.enabled||!store.id[0]){
+    if(selected<0){
+        // "All stores": the store to attach it to is the one that has it, newest version first (the
+        // dialog that follows names the store). A bridge is another catalogue, not a store to update from.
+        int best=-1,bestv=0,loading=0;
+        for(int i=0;i<nstores;i++){
+            if(!stores[i].enabled||!stores[i].id[0]||bridge_pkg(i))continue;
+            int r=pin_shell_store_detail_at(i,game->id,&detail);
+            if(r>0)loading=1;
+            else if(!r&&detail.s.latest_version>bestv){best=i;bestv=detail.s.latest_version;}
+        }
+        if(best<0||(loading&&bestv<=from)){
+            if(loading)toast(TO_INFO,UI_ICON_DOWNLOAD,"Loading store details","Try Update again in a moment");
+            else toast(TO_WARN,UI_ICON_ALERT,"No store has this one","It was copied onto the card by hand. Turn on the store it came from in Settings > Stores");
+            return;
+        }
+        selected=best;
+    }
+    if(pin_shell_store_info(selected,&store)||!store.enabled||!store.id[0]){
         toast(TO_WARN,UI_ICON_ALERT,"Choose a store","Select the store to attach this local installation to");return;
     }
     int ready=pin_shell_store_detail_at(selected,game->id,&detail);
     if(ready){toast(TO_INFO,UI_ICON_DOWNLOAD,"Loading store details","Try Update again when this store is ready");return;}
-    int from=installed_version(game->id);
     if(from<1||detail.s.latest_version<=from){toast(TO_INFO,UI_ICON_INFO,"No newer version","The local installation was kept");return;}
     memset(&adopt_update,0,sizeof adopt_update);adopt_update.store=selected;adopt_update.from=from;adopt_update.to=detail.s.latest_version;
     snprintf(adopt_update.id,sizeof adopt_update.id,"%s",game->id);snprintf(adopt_update.title,sizeof adopt_update.title,"%s",game->title);
@@ -3699,8 +3741,8 @@ static void store_tile(int id, float x, float y, float w, const struct pin_store
         ugfx_text(UI_FONT_CAPTION_BOLD, lx + 8, vc(UI_FONT_CAPTION_BOLD, ly - 1, 28), INK, abuf);
         lx += bw + 12;
     }
-    fmt_size(sz, sizeof sz, s->size_bytes);
-    ugfx_text(UI_FONT_META, lx, ly, MUTED, sz);
+    fmt_item_size(sz, sizeof sz, s->size_bytes);
+    if (sz[0]) ugfx_text(UI_FONT_META, lx, ly, MUTED, sz);
 }
 
 // Focus ids of a store grid: the first 64 keep their small ids; a long list
@@ -3883,8 +3925,8 @@ static void draw_store(void)
         fy += 34 + 16;
         fy += game_logo(f->id, f->title, fx, fy, 640, 110, 1) + 12;
         char meta[160], sz[24];
-        fmt_size(sz, sizeof sz, f->size_bytes);
-        snprintf(meta, sizeof meta, "%s \xC2\xB7 %s \xC2\xB7 %s", f->category, f->creator_name, sz);
+        fmt_item_size(sz, sizeof sz, f->size_bytes);
+        snprintf(meta, sizeof meta, "%s \xC2\xB7 %s%s%s", f->category, f->creator_name, size_sep(sz), sz);
         ugfx_text_fit(UI_FONT_LABEL, fx, fy, MUTED, meta, 900);
         store_actions(340, fx, y + bh - 72 - 32, f, 1);
         if (focus >= 340 && focus < 348) *st = 0;          // its buttons: back to the top
@@ -4082,11 +4124,32 @@ static int sto_usage(const char *id, ui_app_usage_t *u)
     memset(u, 0, sizeof *u);
     return ui_storage && ui_storage->usage ? ui_storage->usage(id, u) : UI_NOSYS;
 }
+static int sto_dlg_details;              // the action dialog offers "Details" (opened from the Storage list, not from a page)
 static void open_app_dlg(int i)
 {
     snprintf(sto_id, sizeof sto_id, "%s", inst[i].id);
     snprintf(sto_title, sizeof sto_title, "%s", inst[i].title);
+    sto_dlg_details = 0;
     open_dlg(DLG_APP);
+}
+// Anything installed, by id: its place in inst[] and its pin_shell_app_get index (-1: not installed).
+static int inst_index(const char *id)
+{
+    for (int k = 0; k < ninst; k++) if (!strcmp(inst[k].id, id)) return k;
+    return -1;
+}
+static int app_index_of(const char *id)
+{
+    int k = inst_index(id), gi = k < 0 ? game_index(id) : -1;
+    return k >= 0 ? inst[k].app : gi >= 0 ? gapp[gi] : -1;
+}
+// The page of something installed: a game's page, or the page of an engine, app, screen saver or bridge.
+static int open_details(const char *id)
+{
+    refresh_games();
+    if (game_index(id) >= 0) { push_page(PG_GAME, id); return 1; }
+    if (inst_index(id) >= 0) { push_page(PG_ITEM, id); return 1; }
+    return 0;
 }
 // A storage call said no: say why, in the kernel's words when it has some
 // ("Quake uses this engine").
@@ -4129,55 +4192,277 @@ static void sto_run(int p)
         else sto_refused(p == 7 ? "It wasn\xE2\x80\x99t moved" : "It wasn\xE2\x80\x99t uninstalled");
     }
 }
-static float storage_section(float px, float y, float pw, float rg)
+static int test_list_state;             // ui_test_list_state: 0 as it is, 1 loading, 2 empty, 3 error (host tours)
+// Settings > Stores: the stores and bridges, then "Add a store".
+#define STORES_LIST_ID (ULIST_ID_MIN + 0x80000)
+static ulist_t stores_list;
+static void stores_list_get(ulist_t *L, int i, ulist_row_t *r)
 {
-    char a[32], c[32], b[160];
-    ui_storage_dev_t dv[4];
-    int ndev = 0, ninst_dev = 0;
+    static char sm[200];
+    (void)L;
+    if (i >= nstores) {
+        r->title = "Add a store"; r->icon = UI_ICON_PLUS; r->icol = INK; r->chevron = 1;
+        r->sub = "Other people can run pinstant stores too. Add one by its address.";
+        return;
+    }
+    const struct pin_store_info *st = &stores[i];
+    const char *bp = bridge_pkg(i);
+    snprintf(sm, sizeof sm, "%s \xC2\xB7 %s", st->url, !st->enabled ? "Off" : st->signed_in ? "Signed in" : "Not signed in");
+    if (st->enabled && st->signed_in && st->user_name[0]) snprintf(sm, sizeof sm, "%s \xC2\xB7 Signed in as %s", st->url, st->user_name);
+    if (bp) snprintf(sm, sizeof sm, "Store Bridge \xC2\xB7 %s", !st->enabled ? "Off" : st->state == PIN_STORE_ERROR ? "Not working, it may need an update" :
+                     "Shows another catalogue as a store section");
+    r->title = st->name; r->sub = sm;
+    r->tcol = st->enabled ? INK : MUTED;
+    r->icon = bp ? UI_ICON_LINK : UI_ICON_GLOBE;
+    r->icol = st->enabled ? (bp && st->state == PIN_STORE_ERROR ? TK_WARNING : TK_RASPBERRY_LIGHT) : MUTED;
+    r->badge = st->is_default ? "Default" : bp ? "Bridge" : !st->enabled ? "Off" : 0;
+    r->bcol = st->enabled ? TK_RASPBERRY_LIGHT : MUTED;
+    r->chevron = 1;
+}
+
+// Settings > Storage is one list (ui_list.h): everything installed, with
+// its size and what it is, sorted and filtered as asked (OK on a row: what to
+// do with it, DLG_APP), then the card's own actions and facts and the other
+// devices. The rows are an order array over inst[], built again only when
+// something changed; sizes on show are asked per row on screen.
+enum { SR_APP, SR_SETUP, SR_INBOX, SR_FORMAT, SR_MOVE_SYS, SR_INFO_SYS, SR_INFO_VOL, SR_INFO_FMT, SR_DEV };
+typedef struct { int kind, a; } sto_row_t;
+#define STO_LIST_ID 0x100000
+static sto_row_t *sto_rows;
+static int sto_nrows, sto_cap, sto_napps, sto_sort, sto_filter;
+static uint32_t sto_sig;
+static ulist_t sto_list;
+static ui_storage_dev_t sto_dv[4];
+static int sto_ndev;
+static const char *const sto_sort_name[] = { "Size", "Name", "Kind", "Last played" };
+static const char *const sto_filter_name[] = { "Everything", "Games", "Apps", "Engines", "Store Bridges" };
+static int sto_kind(const installed_t *e)             // 1 game, 2 app, 3 engine, 4 bridge
+{
+    return !strcmp(e->type, "engine") ? 3 : !strcmp(e->type, "bridge") ? 4 : !strcmp(e->type, "app") ? 2 : 1;
+}
+static int sto_cmp(const void *pa, const void *pb)
+{
+    const installed_t *a = &inst[((const sto_row_t *)pa)->a], *b = &inst[((const sto_row_t *)pb)->a];
+    int r = 0;
+    if (sto_sort == 0) r = a->size > b->size ? -1 : a->size < b->size ? 1 : 0;
+    else if (sto_sort == 2) r = sto_kind(a) - sto_kind(b);
+    else if (sto_sort == 3) r = a->last_played > b->last_played ? -1 : a->last_played < b->last_played ? 1 : 0;
+    if (!r) r = strcasecmp(a->title, b->title);
+    return r ? r : strcmp(a->id, b->id);
+}
+static void sto_add(int kind, int a)
+{
+    if (sto_nrows >= sto_cap) {
+        int cap = sto_cap ? sto_cap * 2 : 256;
+        sto_row_t *p = realloc(sto_rows, sizeof *p * (size_t)cap);
+        if (!p) return;
+        sto_rows = p; sto_cap = cap;
+    }
+    sto_rows[sto_nrows].kind = kind;
+    sto_rows[sto_nrows++].a = a;
+}
+static void sto_build(void)
+{
+    int cs = card_state();
+    sto_ndev = 0;
     sto_move_to = -1;
+    int ninst_dev = 0;
     if (ui_storage && ui_storage->device)
-        while (ndev < 4 && ui_storage->device(ndev, &dv[ndev]) == 0) { if (dv[ndev].can_install && dv[ndev].present) ninst_dev++; ndev++; }
-    for (int d = 0; d < ndev; d++) {
-        if (dv[d].kind == 0) continue;               // the game card: shown above
-        if (ninst_dev > 1 && dv[d].can_install) { sto_move_to = d; snprintf(sto_move_label, sizeof sto_move_label, "%s", dv[d].label); }
-        if (dv[d].present) {
-            fmt_size(a, sizeof a, dv[d].size_bytes - dv[d].free_bytes);
-            fmt_size(c, sizeof c, dv[d].free_bytes);
-            snprintf(b, sizeof b, "%s used \xC2\xB7 %s free%s", a, c, dv[d].read_only ? " \xC2\xB7 read-only" : "");
-        } else snprintf(b, sizeof b, "Not connected");
-        y = summary(px, y, pw, UI_ICON_GEAR, MUTED, dv[d].label[0] ? dv[d].label : "System key", b) + rg;
+        while (sto_ndev < 4 && ui_storage->device(sto_ndev, &sto_dv[sto_ndev]) == 0) {
+            if (sto_dv[sto_ndev].can_install && sto_dv[sto_ndev].present) ninst_dev++;
+            sto_ndev++;
+        }
+    uint32_t sig = 2166136261u;
+    #define SIG(v) (sig = (sig ^ (uint32_t)(v)) * 16777619u)
+    SIG(games_gen_seen); SIG(ninst); SIG(cs); SIG(sinfo.inbox_count); SIG(sto_sort); SIG(sto_filter); SIG(sto_ndev); SIG(sinfo.format);
+    SIG(card_holds_system());
+    for (int d = 0; d < sto_ndev; d++) {
+        SIG(sto_dv[d].present); SIG(sto_dv[d].kind);
+        if (sto_dv[d].kind != 0 && ninst_dev > 1 && sto_dv[d].can_install) { sto_move_to = d; snprintf(sto_move_label, sizeof sto_move_label, "%s", sto_dv[d].label); }
     }
-    if (ninst) {
-        y += 18;
-        ugfx_text(UI_FONT_SHELF, px, y, INK, "Installed");
-        y += 40 + TK_SPACE_3;
+    #undef SIG
+    if (sig == sto_sig && sto_list.inited) return;
+    char keep[65] = "";                  // the focus stays on the same thing when the order changes under it
+    int cur = focus - STO_LIST_ID;
+    if (sto_list.inited && cur >= 0 && cur < sto_nrows && sto_rows[cur].kind == SR_APP && sto_rows[cur].a < ninst && sig != sto_sig)
+        snprintf(keep, sizeof keep, "%s", inst[sto_rows[cur].a].id);
+    int keep_kind = sto_list.inited && cur >= 0 && cur < sto_nrows ? sto_rows[cur].kind : -1;
+    sto_sig = sig;
+    sto_nrows = 0;
+    for (int i = 0; i < ninst; i++)
+        if (!sto_filter || sto_kind(&inst[i]) == sto_filter) sto_add(SR_APP, i);
+    sto_napps = sto_nrows;
+    if (sto_napps > 1) qsort(sto_rows, (size_t)sto_napps, sizeof *sto_rows, sto_cmp);
+    if (cs == PIN_CARD_FOREIGN) sto_add(SR_SETUP, 0);
+    if (cs == PIN_CARD_READY && sinfo.inbox_count > 0) sto_add(SR_INBOX, 0);
+    sto_add(SR_MOVE_SYS, 0);
+    if (cs != PIN_CARD_NONE && cs != PIN_CARD_BUSY) sto_add(SR_FORMAT, 0);
+    for (int d = 0; d < sto_ndev; d++) if (sto_dv[d].kind != 0) sto_add(SR_DEV, d);
+    if (cs == PIN_CARD_READY || cs == PIN_CARD_NEWER) {
+        if (card_holds_system()) sto_add(SR_INFO_SYS, 0);
+        if (sinfo.volume_id[0]) sto_add(SR_INFO_VOL, 0);
+        if (sinfo.format) sto_add(SR_INFO_FMT, 0);
     }
-    for (int i = 0; i < ninst; i++) {
+    sto_list.count = sto_nrows;
+    int infocus = focus >= STO_LIST_ID && focus < STO_LIST_ID + 0x40000;
+    ulist_reset(&sto_list);
+    if (infocus && keep_kind >= 0) {     // (ulist puts the focus on the first row on a new version; say where instead)
+        int to = -1;
+        for (int i = 0; i < sto_nrows && to < 0; i++)
+            if (sto_rows[i].kind == keep_kind && (keep_kind != SR_APP || !strcmp(inst[sto_rows[i].a].id, keep))) to = i;
+        if (to >= 0) { sto_list.inited = 1; sto_list.seen_version = sto_list.version; sto_list.nhdr = 0;
+                       if (sto_napps) sto_list.hdr[sto_list.nhdr++] = 0;
+                       if (sto_napps < sto_nrows) sto_list.hdr[sto_list.nhdr++] = sto_napps;
+                       focus = STO_LIST_ID + to; sto_list.cur = to; }
+    }
+}
+static const char *sto_header(ulist_t *L, int i)
+{
+    static char h[96];
+    (void)L;
+    if (i == 0 && sto_napps) {
+        if (sto_filter) snprintf(h, sizeof h, "%s \xC2\xB7 %d installed \xC2\xB7 by %s", sto_filter_name[sto_filter], sto_napps, sto_sort == 0 ? "size" : sto_sort == 1 ? "name" : sto_sort == 2 ? "kind" : "last played");
+        else snprintf(h, sizeof h, "%d installed \xC2\xB7 by %s", sto_napps, sto_sort == 0 ? "size" : sto_sort == 1 ? "name" : sto_sort == 2 ? "kind" : "last played");
+        return h;
+    }
+    return i == sto_napps ? "Game card and devices" : 0;
+}
+// An installed thing's icon, when the cache has it or the list has come to rest (a moving list asks for nothing new).
+static const utex *sto_art(const ulist_t *L, const installed_t *e)
+{
+    uint64_t rev = pin_shell_app_art_revision(e->app, PIN_ART_ICON);
+    char key[112];
+    snprintf(key, sizeof key, "L%d:%s:%08lx%08lx", PIN_ART_ICON, e->id, (unsigned long)(rev >> 32), (unsigned long)(rev & 0xffffffffu));
+    const tce_t *t = tc_slot(key);
+    if (t) return t->t.id ? &t->t : 0;
+    if (fabsf(L->scroll - L->scroll_t) > 120 || uploads_left <= 0) return 0;
+    uploads_left--;
+    struct pin_image im = pin_shell_app_art(e->app, PIN_ART_ICON);
+    if (!im.pixels) { tc_miss(key, 5000); return 0; }
+    t = tc_add(key, im, art_spec[PIN_ART_ICON].round, 128, 0);
+    return t && t->t.id ? &t->t : 0;
+}
+static void sto_get(ulist_t *L, int i, ulist_row_t *r)
+{
+    static char sub[200], val[32];
+    char a[32], c[32];
+    const sto_row_t *row = &sto_rows[i];
+    sub[0] = val[0] = 0;
+    r->sub = sub; r->value = val;
+    switch (row->kind) {
+    case SR_APP: {
+        const installed_t *e = &inst[row->a];
         ui_app_usage_t u;
-        int ur = sto_usage(inst[i].id, &u);
-        const char *kind = !strcmp(inst[i].type, "engine") ? "Engine" : !strcmp(inst[i].type, "bridge") ? "Store Bridge" : !strcmp(inst[i].type, "app") ?
-                           (!strcasecmp(inst[i].category, "Screen savers") ? "Screen saver" : "App") : "Game";
-        char tot[24], sv[32] = "", sp[32] = "";
+        int ur = sto_usage(e->id, &u), k = sto_kind(e);
+        const char *kind = k == 3 ? "Engine" : k == 4 ? "Store Bridge" : k == 2 ? (!strcasecmp(e->category, "Screen savers") ? "Screen saver" : "App") : "Game";
+        char sv[40] = "", sp[40] = "";
         if (ur == 0) {
-            fmt_size(tot, sizeof tot, u.app_bytes + u.save_bytes + u.suspend_bytes);
+            fmt_size(val, sizeof val, u.app_bytes + u.save_bytes + u.suspend_bytes);
             fmt_size(a, sizeof a, u.app_bytes);
             if (u.save_bytes) { fmt_size(c, sizeof c, u.save_bytes); snprintf(sv, sizeof sv, " \xC2\xB7 saves %s", c); }
-            if (u.suspend_bytes) { fmt_size(c, sizeof c, u.suspend_bytes); snprintf(sp, sizeof sp, " \xC2\xB7 suspended %s", c); }
-            snprintf(b, sizeof b, "%s \xC2\xB7 %s%s%s%s%s", kind, a, sv, sp, ndev > 1 && u.device < ndev ? " \xC2\xB7 on " : "",
-                     ndev > 1 && u.device < ndev ? dv[u.device].label : "");
+            if (u.suspend_bytes) { fmt_size(c, sizeof c, u.suspend_bytes); snprintf(sp, sizeof sp, " \xC2\xB7 suspended %s", c); r->badge = "Suspended"; r->bcol = TK_INFO; }
+            snprintf(sub, sizeof sub, "%s \xC2\xB7 %s%s%s%s%s", kind, a, sv, sp, sto_ndev > 1 && u.device < sto_ndev ? " \xC2\xB7 on " : "",
+                     sto_ndev > 1 && u.device < sto_ndev ? sto_dv[u.device].label : "");
         } else {
-            fmt_size(tot, sizeof tot, inst[i].size);
-            snprintf(b, sizeof b, "%s%s", kind, ur == 1 ? " \xC2\xB7 counting\xE2\x80\xA6" : "");
+            fmt_size(val, sizeof val, e->size);
+            snprintf(sub, sizeof sub, "%s%s", kind, ur == 1 ? " \xC2\xB7 counting\xE2\x80\xA6" : "");
         }
-        int ico = !strcmp(inst[i].type, "engine") ? UI_ICON_CODE : !strcmp(inst[i].type, "bridge") ? UI_ICON_LINK :
-                  !strcmp(inst[i].type, "app") ? UI_ICON_SPARKLE : UI_ICON_GAMEPAD;
-        if (row(4400 + i, px, y, pw, 80, ico, MUTED, inst[i].title, INK, b, tot) == 2) open_app_dlg(i);
-        y += 80 + 10;
+        r->title = e->title;
+        r->vcol = INK;
+        r->icon = k == 3 ? UI_ICON_CODE : k == 4 ? UI_ICON_LINK : k == 2 ? UI_ICON_SPARKLE : UI_ICON_GAMEPAD;
+        r->art = sto_art(L, e);
+        r->chevron = 1;
+        break; }
+    case SR_SETUP:
+        r->title = "Set up this card"; r->icon = UI_ICON_CHECK; r->icol = TK_SUCCESS; r->chevron = 1;
+        snprintf(sub, sizeof sub, "Adds a games folder and keeps your files");
+        break;
+    case SR_INBOX:
+        r->title = "Install games from the card"; r->icon = UI_ICON_DOWNLOAD; r->icol = INK; r->chevron = 1;
+        snprintf(sub, sizeof sub, "%d package%s in the inbox folder", sinfo.inbox_count, sinfo.inbox_count == 1 ? "" : "s");
+        break;
+    case SR_FORMAT:
+        r->title = card_holds_system() ? "Erase games" : "Format card"; r->tcol = TK_ERROR; r->icon = UI_ICON_TRASH; r->icol = TK_ERROR; r->chevron = 1;
+        snprintf(sub, sizeof sub, "%s", card_holds_system() ? "Erases games and saves; keeps the system" : "Erases everything on the card");
+        break;
+    case SR_MOVE_SYS:
+        r->title = "Move the system to this SD card"; r->icon = UI_ICON_CARD; r->icol = INK; r->chevron = 1;
+        snprintf(sub, sizeof sub, "Check backups and space before confirming");
+        break;
+    case SR_INFO_SYS:
+        r->title = "This SD card also holds the system"; r->icon = UI_ICON_INFO; r->icol = INK;
+        snprintf(sub, sizeof sub, "Power off before removing it");
+        break;
+    case SR_INFO_VOL: r->title = "Volume ID"; r->icon = UI_ICON_INFO; snprintf(val, sizeof val, "%s", sinfo.volume_id); break;
+    case SR_INFO_FMT: r->title = "Card format version"; r->icon = UI_ICON_INFO; snprintf(val, sizeof val, "%d", sinfo.format); break;
+    case SR_DEV: {
+        const ui_storage_dev_t *d = &sto_dv[row->a];
+        r->title = d->label[0] ? d->label : "System key"; r->icon = UI_ICON_GEAR;
+        if (d->present) {
+            fmt_size(a, sizeof a, d->size_bytes - d->free_bytes);
+            fmt_size(c, sizeof c, d->free_bytes);
+            snprintf(sub, sizeof sub, "%s used%s", a, d->read_only ? " \xC2\xB7 read-only" : "");
+            snprintf(val, sizeof val, "%s free", c);
+        } else snprintf(sub, sizeof sub, "Not connected");
+        break; }
     }
-    y += rg;
-    if (row(4499, px, y, pw, 88, UI_ICON_CLOUD, INK, "Your library", INK, "Games you own that aren\xE2\x80\x99t installed here", 0) == 2)
-        push_page(PG_LIBRARY, 0);
-    return y + 88 + rg;
+}
+static void storage_list(float px, float y, float pw)
+{
+    char b[96];
+    sto_build();
+    // sort and filter (Left/Right or OK steps through them), and the library
+    float bx = px;
+    snprintf(b, sizeof b, "Sort: %s", sto_sort_name[sto_sort]);
+    if (button(624, bx, y, b, UI_ICON_SLIDERS, BTN_GLASS) == 2) { sto_sort = (sto_sort + 1) % 4; snd(PIN_SHELL_SOUND_SELECT); }
+    bx += btn_w(b, UI_ICON_SLIDERS, 0) + TK_SPACE_2;
+    snprintf(b, sizeof b, "Show: %s", sto_filter_name[sto_filter]);
+    if (button(625, bx, y, b, UI_ICON_SEARCH, BTN_GLASS) == 2) { sto_filter = (sto_filter + 1) % 5; snd(PIN_SHELL_SOUND_SELECT); }
+    float lw = btn_w("Your library", UI_ICON_CLOUD, 0);
+    if (button(4499, px + pw - lw, y, "Your library", UI_ICON_CLOUD, BTN_GLASS) == 2) push_page(PG_LIBRARY, 0);
+    y += 72 + TK_SPACE_2;
+    sto_list.id0 = STO_LIST_ID;
+    sto_list.get = sto_get;
+    sto_list.header = sto_header;
+    sto_list.empty_title = "Nothing to show";
+    sto_list.empty_text = "Nothing installed matches this filter.";
+    int real_count = sto_list.count;
+    if (test_list_state == 1) sto_list.count = -1;                       // host tours: the list's own states
+    else if (test_list_state == 2) sto_list.count = 0;
+    sto_list.error = test_list_state == 3 ? "The card can\xE2\x80\x99t be read just now. Take it out and put it back in." : 0;
+    int chosen = ulist(&sto_list, px, y, pw, HINT_Y - 12 - y, frame_pressed, 0);
+    sto_list.count = real_count;
+    if (key_info && dlg == DLG_NONE && ulist_focused(&sto_list) && focus - STO_LIST_ID < sto_napps &&      // I: straight to its page
+        open_details(inst[sto_rows[focus - STO_LIST_ID].a].id)) return;
+    if (chosen >= 0 && chosen < sto_nrows) {
+        const sto_row_t *row = &sto_rows[chosen];
+        switch (row->kind) {
+        case SR_APP: open_app_dlg(row->a); sto_dlg_details = 1; break;
+        case SR_SETUP: open_dlg(DLG_FOREIGN); break;
+        case SR_INBOX:
+            if (pin_shell_install_inbox() == 0) {
+                my_job = 3;
+                snprintf(dlg_title, sizeof dlg_title, "Installing games");
+                open_dlg(DLG_PROGRESS);
+            }
+            break;
+        case SR_FORMAT: open_dlg(DLG_FORMAT1); break;
+        case SR_MOVE_SYS: open_dlg(DLG_MIGRATE_STOP); break;
+        default: break;
+        }
+    }
+}
+// The focus id of a Storage row, for tests that knew the rows by their old ids
+// (4400 + inst index; 620 set up, 621 format, 622 inbox, 623 move the system).
+static int sto_test_id(int id)
+{
+    int kind = id == 620 ? SR_SETUP : id == 621 ? SR_FORMAT : id == 622 ? SR_INBOX : id == 623 ? SR_MOVE_SYS : id >= 4400 && id < 4499 ? SR_APP : -1;
+    if (id >= 1420 && id <= 1440 && screen == SCR_SETTINGS && set_section == SET_STORES)       // Stores rows, "Add a store"
+        return STORES_LIST_ID + (id == 1440 ? nstores : id - 1420);
+    if (kind < 0 || !(screen == SCR_SETTINGS && set_section == SET_CARD)) return id;
+    for (int i = 0; i < sto_nrows; i++)
+        if (sto_rows[i].kind == kind && (kind != SR_APP || sto_rows[i].a == id - 4400)) return STO_LIST_ID + i;
+    return id;
 }
 
 // ---- Settings > Theme
@@ -4223,7 +4508,7 @@ static void phone_cancel(void)
 // the text changes; runs of dark modules are drawn as one rectangle each.
 static void draw_qr(const char *text, float x, float y, float size)
 {
-    static char last[192];
+    static char last[320];               // (a link is at most 255 characters)
     static uint8_t qr[qrcodegen_BUFFER_LEN_FOR_VERSION(12)];
     static int ok;
     if (strcmp(last, text)) {
@@ -4235,6 +4520,7 @@ static void draw_qr(const char *text, float x, float y, float size)
     if (!ok) return;
     int n = qrcodegen_getSize(qr);
     float m = floorf(size / (n + 8));
+    if (m > 2 && ((int)m & 1)) m -= 1;   // an even module: whole pixels on a half-size picture of the screen too
     float ox = x + floorf((size - m * n) / 2), oy = y + floorf((size - m * n) / 2);
     for (int r = 0; r < n; r++)
         for (int c = 0; c < n;) {
@@ -4488,7 +4774,7 @@ static void draw_settings(void)
     float px = 524, pw = (float)W - SX - px, y = 160, rg = 14;
     char a[48], b[128], c[64];
     float *ss = &scr_scroll[SCR_SETTINGS], *sst = &scr_scroll_t[SCR_SETTINGS];
-    if (set_section != SET_CARD && set_section != SET_THEME && set_section != SET_SAVER) *sst = 0;   // the long ones scroll
+    if (set_section != SET_THEME && set_section != SET_SAVER && set_section != SET_SYSTEM) *sst = 0;   // the long ones scroll (Storage's list scrolls itself)
     if (set_section == SET_THEME || set_section == SET_SAVER) {
         y -= *ss;
         clip_push(0, CLIP_TOP, W, H - CLIP_TOP);
@@ -4498,8 +4784,6 @@ static void draw_settings(void)
         if (dlg == DLG_NONE && fi && fi->x >= px - 20) keep_visible(sst, fi->y + *ss, fi->y + fi->h + *ss, CONTENT_TOP, HINT_Y);
         clip_pop();
     } else if (set_section == SET_CARD) {
-        y -= *ss;
-        clip_push(0, CLIP_TOP, W, H - CLIP_TOP);
         int cs = card_state();
         if (cs == PIN_CARD_READY || cs == PIN_CARD_NEWER || cs == PIN_CARD_BUSY) {
             snprintf(b, sizeof b, "%s%s \xC2\xB7 %d game%s%s", fs_text(sinfo.fs), cs == PIN_CARD_BUSY ? "" : " \xC2\xB7 Set up for pinstant",
@@ -4534,37 +4818,7 @@ static void draw_settings(void)
             else { fmt_size(a, sizeof a, sinfo.size_bytes); snprintf(b, sizeof b, "%s%s%s \xC2\xB7 %s", sinfo.size_bytes ? a : "", sinfo.fs ? " \xC2\xB7 " : "", fs_text(sinfo.fs), t); }
             y = summary(px, y, pw, icon, ic, cs == PIN_CARD_NONE ? "No game card" : cs == PIN_CARD_ERROR ? "Game card problem" : card_name(), b) + rg;
         }
-        if (cs == PIN_CARD_FOREIGN) {
-            if (row(620, px, y, pw, 88, UI_ICON_CHECK, TK_SUCCESS, "Set up this card", INK, "Adds a games folder and keeps your files", 0) == 2) open_dlg(DLG_FOREIGN);
-            y += 88 + rg;
-        }
-        if (cs == PIN_CARD_READY && sinfo.inbox_count > 0) {
-            snprintf(c, sizeof c, "%d package%s in the inbox folder", sinfo.inbox_count, sinfo.inbox_count == 1 ? "" : "s");
-            if (row(622, px, y, pw, 88, UI_ICON_DOWNLOAD, INK, "Install games from the card", INK, c, 0) == 2 && pin_shell_install_inbox() == 0) {
-                my_job = 3;
-                snprintf(dlg_title, sizeof dlg_title, "Installing games");
-                open_dlg(DLG_PROGRESS);
-            }
-            y += 88 + rg;
-        }
-        if (cs != PIN_CARD_NONE && cs != PIN_CARD_BUSY) {
-            if (row(621, px, y, pw, 88, UI_ICON_TRASH, TK_ERROR, card_holds_system() ? "Erase games" : "Format card", TK_ERROR,
-                    card_holds_system() ? "Erases games and saves; keeps the system" : "Erases everything on the card", 0) == 2)
-                open_dlg(DLG_FORMAT1);
-            y += 88 + rg;
-        }
-        if (cs == PIN_CARD_READY || cs == PIN_CARD_NEWER) {
-            if (card_holds_system()) { row(0, px, y, pw, 72, UI_ICON_INFO, INK, "This SD card also holds the system", INK, "Power off before removing it", 0); y += 72 + rg; }
-            if (sinfo.volume_id[0]) { row(0, px, y, pw, 72, -1, 0, "Volume ID", INK, 0, sinfo.volume_id); y += 72 + rg; }
-            if (sinfo.format) { snprintf(c, sizeof c, "%d", sinfo.format); row(0, px, y, pw, 72, -1, 0, "Card format version", INK, 0, c); y += 72 + rg; }
-        }
-        y = storage_section(px, y, pw, rg);
-        if (row(623, px, y, pw, 88, UI_ICON_CARD, INK, "Move the system to this SD card", INK,
-                "Check backups and space before confirming", 0) == 2) open_dlg(DLG_MIGRATE_STOP);
-        y += 88 + rg;
-        const item_t *fi = find_item(it, nit, focus);           // keep the focused row on screen
-        if (dlg == DLG_NONE && fi && fi->x >= px - 20) keep_visible(sst, fi->y + *ss, fi->y + fi->h + *ss, CONTENT_TOP, HINT_Y);
-        clip_pop();
+        storage_list(px, y, pw);
     } else if (set_section == SET_ACCOUNT) {
         struct pin_account ac;
         pin_shell_account(&ac);
@@ -4593,23 +4847,16 @@ static void draw_settings(void)
     } else if (set_section == SET_STORES) {
         snprintf(b, sizeof b, "%d of %d on \xC2\xB7 the Store shows games from every store that\xE2\x80\x99s on", nstores_on, nstores);
         y = summary(px, y, pw, UI_ICON_GLOBE, TK_RASPBERRY_LIGHT, "Stores", b) + rg;
-        for (int i = 0; i < nstores; i++) {
-            const struct pin_store_info *st = &stores[i];
-            char sm[200];
-            snprintf(sm, sizeof sm, "%s \xC2\xB7 %s", st->url, !st->enabled ? "Off" : st->signed_in ? "Signed in" : "Not signed in");
-            if (st->enabled && st->signed_in && st->user_name[0])
-                snprintf(sm, sizeof sm, "%s \xC2\xB7 Signed in as %s", st->url, st->user_name);
-            const char *bp = bridge_pkg(i);
-            if (bp) snprintf(sm, sizeof sm, "Store Bridge \xC2\xB7 %s", !st->enabled ? "Off" : st->state == PIN_STORE_ERROR ? "Not working, it may need an update" :
-                             "Shows another catalogue as a store section");
-            if (row(1420 + i, px, y, pw, 88, bp ? UI_ICON_LINK : UI_ICON_GLOBE, st->enabled ? (bp && st->state == PIN_STORE_ERROR ? TK_WARNING : TK_RASPBERRY_LIGHT) : MUTED,
-                    st->name, st->enabled ? INK : MUTED,
-                    sm, st->is_default ? "Default" : bp ? "Bridge" : 0) == 2) { dlg_store = i; rename_on = 0; open_dlg(DLG_STORE); }
-            y += 88 + rg;
-            if (y + 88 > HINT_Y) break;
-        }
-        if (y + 88 <= HINT_Y && row(1440, px, y, pw, 88, UI_ICON_PLUS, INK, "Add a store", INK,
-                                    "Other people can run pinstant stores too. Add one by its address.", 0) == 2) {
+        // one list: every store and bridge, then "Add a store" (it used to stop at the bottom of the screen)
+        static uint32_t sig;
+        uint32_t s2 = (uint32_t)nstores * 31u + (uint32_t)nstores_on;
+        if (s2 != sig || !stores_list.inited) { sig = s2; if (stores_list.inited && stores_list.count != nstores + 1) ulist_reset(&stores_list); }
+        stores_list.id0 = STORES_LIST_ID;
+        stores_list.count = nstores + 1;
+        stores_list.get = stores_list_get;
+        int ch = ulist(&stores_list, px, y, pw, fminf(HINT_Y - 12 - y, stores_list.count * 80 + 2 * ULIST_PAD), frame_pressed, 0);
+        if (ch >= 0 && ch < nstores) { dlg_store = ch; rename_on = 0; open_dlg(DLG_STORE); }
+        else if (ch == nstores) {
             add_url[0] = 0;
             probing = adding = 0;
             open_dlg(DLG_ADD_STORE);
@@ -4640,6 +4887,7 @@ static void draw_settings(void)
             const char *vals[PIN_SHELL_MAX_ENGINES];
             for (int e = 0; e < f->n_engines; e++) vals[e] = f->engines[e].name;
             int d = f->default_engine;
+            if (focus == 640 + i && key_info && dlg == DLG_NONE && d >= 0 && d < f->n_engines && open_details(f->engines[d].id)) return;   // I: the engine's page
             if (choice_row(640 + i, px, y, pw, 88, f->name, list, vals, f->n_engines, &d) && d != f->default_engine) {
                 pin_shell_format_set_default(f->format, f->engines[d].id);
                 games_gen_seen = 0xFFFFFFFFu;
@@ -4660,6 +4908,8 @@ static void draw_settings(void)
             go_screen(SCR_STORE);
         }
     } else {
+        y -= *ss;
+        clip_push(0, CLIP_TOP, W, H - CLIP_TOP);
         float h = 32 + 96 + 32;
         ugfx_surface(px, y, pw, h, TK_RADIUS_LG, USURF_PANEL, TK_CARBON);
         ugfx_logo(UI_LOGO_ICON_96, px + 32, y + 32, 1);
@@ -4725,27 +4975,15 @@ static void draw_settings(void)
             }
             y += 10;
         }
-        static const char *lic[][2] = {
-            { "Console software", "GPL-2.0-or-later" },
-            { "Dashboard and SDK", "MIT" },
-            { "Plus Jakarta Sans, The Plus Jakarta Sans Project Authors", "OFL-1.1" },
-            { "Open Sans (boot text), Steve Matteson", "Apache-2.0" },
-            { "FatFs, ChaN", "BSD-1-Clause" },
-            { "lwIP, Swedish Institute of Computer Science", "BSD-3-Clause" },
-            { "zstd decoder, Meta Platforms", "BSD-3-Clause" },
-            { "stb_image, Sean Barrett", "MIT" },
-            { "Quake, id Software", "GPL-2.0" },
-            { "Code from FAAD2 is copyright (c) Nero AG, www.nero.com", "GPL-2.0+" },
-        };
-        if (y + 40 + TK_SPACE_2 + 56 <= HINT_Y) {
-            ugfx_text(UI_FONT_SHELF, px, y, INK, "Licences");
-            y += 40 + TK_SPACE_2;
-            for (int i = 0; i < (int)(sizeof lic / sizeof lic[0]); i++) {
-                if (y + 56 > HINT_Y) break;
-                row(0, px, y, pw, 56, -1, 0, lic[i][0], INK, 0, lic[i][1]);
-                y += 56 + 6;
-            }
+        if (row(1466, px, y, pw, 88, UI_ICON_INFO, INK, "Licences and source code", INK,
+                "What the console software is made of, and where its source is", 0) == 2) {
+            push_page(PG_LICENCE, "");
+            pages[npages - 1].shot = LIC_SYSTEM;
         }
+        y += 88 + rg;
+        const item_t *fi = find_item(it, nit, focus);           // keep the focused row on screen
+        if (dlg == DLG_NONE && fi && fi->x >= px - 20) keep_visible(sst, fi->y + *ss, fi->y + fi->h + *ss, CONTENT_TOP, HINT_Y);
+        clip_pop();
     }
 }
 
@@ -4780,6 +5018,380 @@ static void draw_links(float x, float y, const struct pin_link *l, int n, float 
         ugfx_text_fit(UI_FONT_META, x + 34, y + i * 34, MUTED, b, w - 34);
     }
 }
+
+// ---- Licence & links. A link opens as a QR code of its address (there is no
+// browser yet): dark modules on white whatever the theme, the address in text
+// beneath for typing. The facts come from the package's manifest (installed),
+// the store's entry, or the list below for the console software itself.
+static char qr_url[260], qr_label[64];
+static void open_qr(const char *label, const char *url)
+{
+    snprintf(qr_label, sizeof qr_label, "%s", label && label[0] ? label : "Link");
+    snprintf(qr_url, sizeof qr_url, "%s", url);
+    open_dlg(DLG_QR);
+}
+// An address in lines of at most w (it has no spaces to wrap at): returns the lines; draws with draw.
+static int url_lines(int draw, int font, float x, float y, ucol c, const char *u, float w, int max)
+{
+    int n = 0;
+    while (*u && n < max) {
+        char ln[260];
+        int k = 0;
+        while (u[k]) {
+            int nx = k + 1;
+            while ((u[nx] & 0xC0) == 0x80) nx++;
+            memcpy(ln, u, (size_t)nx);
+            ln[nx] = 0;
+            if (k && ugfx_text_w(font, ln) > w) break;
+            k = nx;
+        }
+        memcpy(ln, u, (size_t)k);
+        ln[k] = 0;
+        if (draw) ugfx_text(font, x, y + n * ugfx_line(font), c, ln);
+        u += k;
+        n++;
+    }
+    return n;
+}
+
+#ifdef PIN_SHELL_HAS_LICENCE
+static struct pin_licence lic_c;         // the entry on show
+static char lic_c_id[65];
+static int lic_c_src = -1, lic_c_state;
+static uint32_t lic_c_gen;
+static const struct pin_licence *system_licence(void)
+{
+    static struct pin_licence L;
+    static const char *const part[][3] = {       // name, licence, who (the source release's table)
+        { "Pinstant OS (kernel)", "GPL-2.0-only", "" },
+        { "Pinstant dashboard", "GPL-2.0-or-later", "" },
+        { "Pinstant SDK and runtime libraries", "MIT", "" },
+        { "Plus Jakarta Sans", "OFL-1.1", "The Plus Jakarta Sans Project Authors" },
+        { "Open Sans (boot text)", "Apache-2.0", "Steve Matteson" },
+        { "QR Code generator library", "MIT", "Project Nayuki" },
+        { "FatFs", "BSD-1-Clause", "ChaN" },
+        { "lwIP", "BSD-3-Clause", "Swedish Institute of Computer Science" },
+        { "mbedTLS", "Apache-2.0 OR GPL-2.0-or-later", "The Mbed TLS Contributors" },
+        { "zstd", "BSD-3-Clause OR GPL-2.0", "Meta Platforms" },
+        { "stb_image, stb_vorbis", "MIT", "Sean Barrett" },
+        { "minimp3", "CC0-1.0", "" },
+        { "dr_flac", "Unlicense OR MIT-0", "David Reid" },
+        { "FAAD2", "GPL-2.0-or-later", "Code from FAAD2 is copyright (c) Nero AG, www.nero.com" },
+        { "Opus", "BSD-3-Clause", "Xiph.Org Foundation and contributors" },
+        { "Mesa (V3D headers and shader code)", "MIT", "" },
+        { "Parts written from Linux and U-Boot drivers", "GPL-2.0", "" },
+        { "Lua (store bridge scripts)", "MIT", "Lua.org, PUC-Rio" },
+        { "Mozilla root certificates", "MPL-2.0", "" },
+        { "Quake", "GPL-2.0-or-later", "id Software" },
+        { "Raspberry Pi boot firmware", "Broadcom binary licence", "" },
+    };
+    if (!L.n_parts) {
+        snprintf(L.license, sizeof L.license, "GPL-2.0-only");
+        snprintf(L.note, sizeof L.note, "The console software (Pinstant OS and this dashboard) is free software under the GNU General Public "
+                 "License, version 2. It comes with no warranty. The source of this release, and of the parts listed here, is at the address below.");
+        snprintf(L.links[0].type, sizeof L.links[0].type, "source");
+        snprintf(L.links[0].label, sizeof L.links[0].label, "Source code");
+        snprintf(L.links[0].url, sizeof L.links[0].url, "https://pinstant.ezmuze.co.uk/files/source/SOURCE.md");
+        snprintf(L.links[1].type, sizeof L.links[1].type, "website");
+        snprintf(L.links[1].label, sizeof L.links[1].label, "Pinstant store");
+        snprintf(L.links[1].url, sizeof L.links[1].url, "https://pinstant.ezmuze.co.uk");
+        L.n_links = 2;
+        for (unsigned i = 0; i < sizeof part / sizeof part[0] && L.n_parts < PIN_LICENCE_MAX_PARTS; i++) {
+            struct pin_licence_part *P = &L.parts[L.n_parts++];
+            snprintf(P->name, sizeof P->name, "%s", part[i][0]);
+            snprintf(P->license, sizeof P->license, "%s", part[i][1]);
+            snprintf(P->copyright, sizeof P->copyright, "%s", part[i][2]);
+        }
+        L.parts_total = L.n_parts;
+    }
+    return &L;
+}
+// The licence facts of `id` from `src`: 0 ready (*out), 1 loading, -1 none.
+static int lic_get(int src, const char *id, const struct pin_licence **out)
+{
+    *out = &lic_c;
+    if (src == LIC_SYSTEM) { *out = system_licence(); return 0; }
+    if (src == LIC_STORE) {
+        static struct pin_store_detail d;
+        int st = pin_shell_store_detail(id, &d);
+        if (st == 0) st = pin_shell_store_licence(store_of(&d.s), id, &lic_c);
+        lic_c_src = -1;                  // (not the cached app)
+        return st;
+    }
+    uint32_t gen = pin_shell_apps_generation();
+    if (lic_c_src != src || strcmp(lic_c_id, id) || lic_c_gen != gen) {   // reads the manifest: once per app
+        int ai = app_index_of(id);       // games, and engines, apps and bridges (their own page)
+        lic_c_state = ai >= 0 && pin_shell_app_licence(ai, &lic_c) == 0 ? 0 : -1;
+        lic_c_src = src; lic_c_gen = gen;
+        snprintf(lic_c_id, sizeof lic_c_id, "%s", id);
+    }
+    return lic_c_state;
+}
+static int lic_any(const struct pin_licence *L)
+{
+    return L->license[0] || L->note[0] || L->copyright[0] || L->n_links || L->n_parts || L->text_size > 0;
+}
+// A link's site, for the short rows: "https://example.org/a/b" -> "example.org".
+static void url_host(char *o, size_t n, const char *u)
+{
+    const char *p = strstr(u, "://");
+    p = p ? p + 3 : u;
+    if (!strncmp(p, "www.", 4)) p += 4;
+    snprintf(o, n, "%.*s", (int)strcspn(p, "/?#"), p);
+}
+// The details pages' "Licence & links" block (ids id0..id0+8): the licence, a
+// row that opens the licence page, and the links, each a QR code when chosen.
+static void licence_block(int id0, float x, float y, float w, int src, const char *id)
+{
+    const struct pin_licence *L;
+    if (lic_get(src, id, &L) != 0) return;
+    if (!lic_any(L)) { kv_row(x, y, w, "Licence", "Not stated", MUTED); return; }
+    const char *v = L->license[0] ? L->license : "See the details";
+    float vw = fminf(ugfx_text_w(UI_FONT_META_BOLD, v), w - 150) + 30;
+    int f = focusable(id0, x - 8, y + 3, w + 16, 40, 10, 0);
+    ugfx_text(UI_FONT_META, x, y + 9, MUTED, "Licence");
+    ugfx_text_fit(UI_FONT_META_BOLD, x + w - vw, y + 9, TK_RASPBERRY_LIGHT, v, vw - 30);
+    ugfx_icon(UI_ICON_CHEVRON, x + w - 24, y + 10, 24, TK_RASPBERRY_LIGHT);
+    fx_end();
+    ugfx_rect(x, y + 44, w, 1, TK_SLATE);
+    y += 45;
+    if (f == 2) { push_page(PG_LICENCE, id); pages[npages - 1].shot = src; return; }
+    for (int i = 0; i < L->n_links && i < 8 && y + 45 <= HINT_Y - 4; i++) {
+        char host[64];
+        url_host(host, sizeof host, L->links[i].url);
+        f = focusable(id0 + 1 + i, x - 8, y + 3, w + 16, 40, 10, 0);
+        ugfx_icon(UI_ICON_LINK, x, y + 10, 24, TK_RASPBERRY_LIGHT);
+        float lw = ugfx_text_fit(UI_FONT_META_BOLD, x + 34, y + 9, INK, L->links[i].label, w * 0.55f);
+        float hw = fminf(ugfx_text_w(UI_FONT_META, host), w - 34 - lw - 16);
+        if (hw > 40) ugfx_text_fit(UI_FONT_META, x + w - hw, y + 9, MUTED, host, hw);
+        fx_end();
+        ugfx_rect(x, y + 44, w, 1, TK_SLATE);
+        y += 45;
+        if (f == 2) open_qr(L->links[i].label, L->links[i].url);
+    }
+}
+
+// The full licence text, wrapped once into lines (it can be 100 KiB or more).
+static char *lic_txt;
+static int lic_txt_n, lic_txt_src = -1, *lic_ln, lic_nln, lic_ln_cap;
+static char lic_txt_id[65];
+static float lic_scroll, lic_scroll_t;
+static void lic_line(int start, int len)
+{
+    if (lic_nln >= lic_ln_cap) {
+        int cap = lic_ln_cap ? lic_ln_cap * 2 : 1024;
+        int *p = realloc(lic_ln, sizeof *p * 2 * (size_t)cap);
+        if (!p) return;
+        lic_ln = p; lic_ln_cap = cap;
+    }
+    lic_ln[lic_nln * 2] = start;
+    lic_ln[lic_nln * 2 + 1] = len;
+    lic_nln++;
+}
+static int lic_text_load(int src, const char *id, int size, int font, float maxw)
+{
+    if (lic_txt && lic_txt_src == src && !strcmp(lic_txt_id, id)) return 0;
+    if (size <= 0) return -1;
+    if (size > 512 * 1024) size = 512 * 1024;
+    char *t = malloc((size_t)size + 2);
+    if (!t) return -1;
+    int n = src == LIC_STORE ? ({ static struct pin_store_detail d; pin_shell_store_detail(id, &d) == 0 ?
+                                  pin_shell_store_licence_text(store_of(&d.s), id, t, size + 1) : -1; })
+                             : ({ int ai = app_index_of(id); ai >= 0 ? pin_shell_app_licence_text(ai, t, size + 1) : -1; });
+    if (n <= 0) { free(t); return -1; }
+    free(lic_txt);
+    lic_txt = t; lic_txt_n = n; lic_txt_src = src; lic_nln = 0;
+    snprintf(lic_txt_id, sizeof lic_txt_id, "%s", id);
+    lic_scroll = lic_scroll_t = 0;
+    int w = 0;                           // tidy: no CRs, tabs and form feeds as spaces / line ends
+    for (int i = 0; i < n; i++) {
+        char c = t[i];
+        if (c == '\r') continue;
+        t[w++] = c == '\t' ? ' ' : c == '\f' ? '\n' : c;
+    }
+    t[w] = 0;
+    n = lic_txt_n = w;
+    float spw = ugfx_text_w(font, " ");
+    for (int i = 0; i < n;) {            // one paragraph a turn
+        int ls = i;
+        float lw = 0;
+        for (;;) {
+            int j = i;
+            while (j < n && t[j] == ' ') j++;
+            int k = j;
+            while (k < n && t[k] != ' ' && t[k] != '\n' && k - j < 96) k++;
+            while (k < n && k > j && (t[k] & 0xC0) == 0x80) k--;      // (never inside a UTF-8 character)
+            char word[100];
+            memcpy(word, t + j, (size_t)(k - j));
+            word[k - j] = 0;
+            float ww = ugfx_text_w(font, word), sw = (j - i) * spw;
+            if (i > ls && lw + sw + ww > maxw) { lic_line(ls, i - ls); ls = j; lw = ww; }
+            else lw += sw + ww;
+            i = k;
+            if (i >= n || t[i] == '\n') { lic_line(ls, i - ls); i++; break; }
+            if (k == j) { i++; }         // (cannot happen: a guard against standing still)
+        }
+    }
+    return 0;
+}
+
+static void lic_title(char *o, size_t n, int src, const char *id)
+{
+    o[0] = 0;
+    if (src == LIC_SYSTEM) snprintf(o, n, "Pinstant console software");
+    else if (src == LIC_STORE) { static struct pin_store_detail d; if (pin_shell_store_detail(id, &d) == 0) snprintf(o, n, "%s", d.s.title); }
+    else { int k = inst_index(id), gi = game_index(id); if (k >= 0) snprintf(o, n, "%s", inst[k].title); else if (gi >= 0) snprintf(o, n, "%s", games[gi].title); }
+    if (!o[0]) snprintf(o, n, "%s", id);
+}
+
+// PG_LICENCE: everything the package says about its licence. Left: licence,
+// copyright, the note and the way to the full text (its own page). Right:
+// one list (ui_list.h) of the links (a QR code each) and the third-party
+// parts inside.
+#define LIC_LIST_ID (ULIST_ID_MIN + 0x40000)
+static ulist_t lic_list;
+static const struct pin_licence *lic_list_L;
+static char lic_list_key[80];
+static const char *lic_list_header(ulist_t *U, int i)
+{
+    static char h[64];
+    const struct pin_licence *L = lic_list_L;
+    (void)U;
+    if (i == 0 && L->n_links) return "Links";
+    if (i == L->n_links && L->n_parts) {
+        snprintf(h, sizeof h, "Also inside \xC2\xB7 %d part%s, each under its own licence", L->parts_total, L->parts_total == 1 ? "" : "s");
+        return h;
+    }
+    return 0;
+}
+static void lic_list_get(ulist_t *U, int i, ulist_row_t *r)
+{
+    static char nm[96];
+    const struct pin_licence *L = lic_list_L;
+    (void)U;
+    if (i < L->n_links) {
+        r->title = L->links[i].label; r->sub = L->links[i].url; r->value = "QR code";
+        r->icon = UI_ICON_LINK; r->icol = TK_RASPBERRY_LIGHT;
+        return;
+    }
+    const struct pin_licence_part *P = &L->parts[i - L->n_links];
+    snprintf(nm, sizeof nm, "%s%s%s", P->name, P->version[0] ? " " : "", P->version);
+    r->title = nm; r->sub = P->copyright; r->value = P->license[0] ? P->license : "Not stated";
+    r->chevron = P->url[0] != 0;
+}
+static void draw_licence_page(page_t *p)
+{
+    const struct pin_licence *L;
+    int st = lic_get(p->shot, p->id, &L);
+    if (st != 0) {
+        if (st < 0) {
+            float y = empty_state(SX, 176, 900, UI_ICON_ALERT, TK_WARNING, "Nothing to show", "The licence details of this one can\xE2\x80\x99t be read just now.");
+            if (button(712, SX, y, "Back", -1, BTN) == 2) pop_page();
+        } else empty_state(SX, 176, 900, UI_ICON_CLOUD_SYNC, MUTED, "Loading\xE2\x80\xA6", 0);
+        return;
+    }
+    char title[96], b[200];
+    lic_title(title, sizeof title, p->shot, p->id);
+    float x = SX, w = 640, y = 150;
+    ugfx_text(UI_FONT_TITLE_1, x, y, INK, "Licence & links");
+    ugfx_text_fit(UI_FONT_BODY, x, y + 68, MUTED, title, w);
+    y += 68 + 44;
+    y = kv_row(x, y, w, "Licence", L->license[0] ? L->license : "Not stated", L->license[0] ? INK : MUTED);
+    if (L->copyright[0]) y += ugfx_text_wrap(UI_FONT_META, x, y + 12, INK, L->copyright, w, 3) * ugfx_line(UI_FONT_META) + 20;
+    if (L->note[0]) y += ugfx_text_wrap(UI_FONT_BODY, x, y + 8, MUTED, L->note, w, 9) * ugfx_line(UI_FONT_BODY) + 8;
+    y += 28;
+    int first = 0;
+    if (L->text_size > 0) {
+        if (L->text_size >= 2048) snprintf(b, sizeof b, "The whole text, about %d KB", (L->text_size + 512) / 1024);
+        else snprintf(b, sizeof b, "The whole text");
+        if (y + 88 > HINT_Y - 12) y = HINT_Y - 12 - 88;
+        if (row(780, x, y, w, 88, UI_ICON_INFO, INK, "Read the full licence", INK, b, 0) == 2) {
+            push_page(PG_LICTEXT, p->id);
+            pages[npages - 1].shot = p->shot;
+            return;
+        }
+        first = 780;
+    }
+    // the list: links, then parts
+    char key[80];
+    snprintf(key, sizeof key, "%d:%s:%d:%d", p->shot, p->id, L->n_links, L->n_parts);
+    if (strcmp(key, lic_list_key)) { snprintf(lic_list_key, sizeof lic_list_key, "%s", key); ulist_reset(&lic_list); }
+    lic_list_L = L;
+    lic_list.id0 = LIC_LIST_ID;
+    lic_list.count = L->n_links + L->n_parts;
+    lic_list.get = lic_list_get;
+    lic_list.header = lic_list_header;
+    lic_list.empty_title = "No links or parts listed";
+    lic_list.empty_text = "This package says nothing more about what is inside.";
+    float lx = x + w + 56;
+    int i = ulist(&lic_list, lx, 150, (float)W - SX - lx, HINT_Y - 12 - 150, frame_pressed, 0);
+    if (i >= 0 && i < L->n_links) open_qr(L->links[i].label, L->links[i].url);
+    else if (i >= L->n_links && i < lic_list.count) {
+        const struct pin_licence_part *P = &L->parts[i - L->n_links];
+        char nm[96];
+        snprintf(nm, sizeof nm, "%s%s%s", P->name, P->version[0] ? " " : "", P->version);
+        if (P->url[0]) open_qr(nm, P->url);
+        else {
+            snprintf(dlg_title, sizeof dlg_title, "%s", nm);
+            snprintf(dlg_text, sizeof dlg_text, "Licence: %s%s%.110s", P->license[0] ? P->license : "not stated", P->copyright[0] ? ". " : "", P->copyright);
+            open_dlg(DLG_INFO);
+        }
+    }
+    if (lic_list.count > 0) first = first && focus == 780 ? 780 : first ? first : LIC_LIST_ID;
+    if (!first) { item(799, x, 150, w, 200, 0); first = 799; }   // nothing to choose: the page still holds the focus (Back leaves)
+    if (dlg == DLG_NONE && (!focus || !find_item(it, nit, focus))) focus = lic_list.count > 0 ? LIC_LIST_ID : first;
+}
+
+// PG_LICTEXT: the full text; up/down and the page keys scroll it.
+static void draw_lictext_page(page_t *p, unsigned pressed)
+{
+    const struct pin_licence *L;
+    const int font = UI_FONT_META;
+    float x = SX, w = 1320, top = 250, bot = HINT_Y - 24, lh = ugfx_line(font);
+    char title[96], b[96];
+    lic_title(title, sizeof title, p->shot, p->id);
+    if (lic_get(p->shot, p->id, &L) != 0 || lic_text_load(p->shot, p->id, L->text_size, font, w - 64) != 0) { pop_page(); return; }
+    float view = bot - top - 48, max = fmaxf(0, lic_nln * lh - view);
+    if (dlg == DLG_NONE) {
+        if (pressed & UIK_UP) lic_scroll_t -= 3 * lh;
+        if (pressed & UIK_DOWN) lic_scroll_t += 3 * lh;
+        if (pressed & UIK_PAGE_UP) lic_scroll_t -= view - lh;
+        if (pressed & UIK_PAGE_DOWN) lic_scroll_t += view - lh;
+    }
+    lic_scroll_t = fminf(fmaxf(lic_scroll_t, 0), max);
+    lic_scroll = reduce_motion ? lic_scroll_t : approach(lic_scroll, lic_scroll_t, 14);
+    ugfx_text(UI_FONT_TITLE_1, x, 150, INK, "Licence");
+    ugfx_text_fit(UI_FONT_BODY, x + ugfx_text_w(UI_FONT_TITLE_1, "Licence") + 24, 150 + 30, MUTED, title, w - 300);
+    ugfx_surface(x, top, w, bot - top, TK_RADIUS_LG, USURF_PANEL, TK_CARBON);
+    clip_push((int)x, (int)top + 24, (int)w, (int)(bot - top - 48));
+    int l0 = (int)(lic_scroll / lh);
+    for (int l = l0 < 0 ? 0 : l0; l < lic_nln; l++) {
+        float ly = top + 24 + l * lh - lic_scroll;
+        if (ly > bot) break;
+        char ln[260];
+        int n = lic_ln[l * 2 + 1] > 255 ? 255 : lic_ln[l * 2 + 1];
+        if (!n) continue;
+        memcpy(ln, lic_txt + lic_ln[l * 2], (size_t)n);
+        ln[n] = 0;
+        ugfx_text(font, x + 32, ly, INK, ln);
+    }
+    clip_pop();
+    if (max > 0) {                       // where we are
+        float th = bot - top - 48, kh = fmaxf(48, th * view / (lic_nln * lh));
+        ugfx_rrect(x + w - 16, top + 24, 6, th, 3, TK_SLATE);
+        ugfx_rrect(x + w - 16, top + 24 + (th - kh) * (lic_scroll / max), 6, kh, 3, MUTED);
+        int a = (int)(lic_scroll / lh) + 1, z = (int)((lic_scroll + view) / lh);
+        snprintf(b, sizeof b, "Lines %d\xE2\x80\x93%d of %d", a, z > lic_nln ? lic_nln : z, lic_nln);
+        ugfx_tnum(1);
+        text_r(UI_FONT_META, x + w, 150 + 34, MUTED, b);
+        ugfx_tnum(0);
+    }
+    item(790, x, top, w, bot - top, 0);   // holds the focus; no ring on a whole panel
+    focus = dlg == DLG_NONE ? 790 : focus;
+}
+#else
+#define licence_block(id0, x, y, w, src, id) ((void)0)
+#endif
 
 // Hero header (spec Details): art 600 high with the fade, logo, meta line.
 static float detail_top(const char *id, const char *title, const char *meta)
@@ -4826,9 +5438,12 @@ static void draw_game_page(page_t *p)
     if (!upd && !focus) focus = 710;
     struct pin_dl_status gds;
     pin_shell_download_status(g->id, &gds);
-    if (gds.state != PIN_DL_FAILED && pin_shell_store_state() == PIN_STORE_READY &&   // a failed update has its reason there
-        button(711, bx, by, "View in the store", UI_ICON_SEARCH, BTN_GLASS) == 2)
-        push_page(PG_STORE_GAME, g->id);
+    if (gds.state != PIN_DL_FAILED && pin_shell_store_state() == PIN_STORE_READY) {   // a failed update has its reason there
+        if (button(711, bx, by, "View in the store", UI_ICON_SEARCH, BTN_GLASS) == 2) push_page(PG_STORE_GAME, g->id);
+        bx += btn_w("View in the store", UI_ICON_SEARCH, 0) + TK_SPACE_2;
+    }
+    if (ui_storage && !upd && button(713, bx, by, "Manage", UI_ICON_GEAR, BTN_GLASS) == 2)   // uninstall, saves, move: as in Settings > Storage
+        for (int k = 0; k < ninst; k++) if (!strcmp(inst[k].id, g->id)) { open_app_dlg(k); break; }
 
     float ty = 540;
     ugfx_text_wrap(UI_FONT_ROW, SX, ty, INK, g->description[0] ? g->description : "No description yet.", 760, 8);
@@ -4847,20 +5462,229 @@ static void draw_game_page(page_t *p)
     if (g->format[0]) {
         char ro[112];
         snprintf(ro, sizeof ro, "%s (%s)", g->engine_name, g->format_name);
-        ky = kv_row(mx, ky, mw, "Runs on", ro, INK);
+        const char *eid = 0;             // the engine that runs it: to its page
+        for (int i = 0; i < nfmts && !eid; i++)
+            if (!strcmp(fmts[i].format, g->format) && fmts[i].default_engine >= 0 && fmts[i].default_engine < fmts[i].n_engines)
+                eid = fmts[i].engines[fmts[i].default_engine].id;
+        if (eid && inst_index(eid) >= 0) {
+            float vw = fminf(ugfx_text_w(UI_FONT_META_BOLD, ro), mw - 130) + 30;
+            int f = focusable(714, mx - 8, ky + 3, mw + 16, 40, 10, 0);
+            ugfx_text(UI_FONT_META, mx, ky + 9, MUTED, "Runs on");
+            ugfx_text_fit(UI_FONT_META_BOLD, mx + mw - vw, ky + 9, TK_RASPBERRY_LIGHT, ro, vw - 30);
+            ugfx_icon(UI_ICON_CHEVRON, mx + mw - 24, ky + 10, 24, TK_RASPBERRY_LIGHT);
+            fx_end();
+            ugfx_rect(mx, ky + 44, mw, 1, TK_SLATE);
+            ky += 45;
+            if (f == 2) { push_page(PG_ITEM, eid); return; }
+        } else ky = kv_row(mx, ky, mw, "Runs on", ro, INK);
     }
+#ifdef PIN_SHELL_HAS_LICENCE
+    licence_block(740, mx, ky, mw, LIC_APP, g->id);
+#else
     draw_links(mx, ky + 14, g->links, g->n_links, mw);
+#endif
 
     float ax = (float)W - SX - 424, aw = 424;
     ugfx_surface(ax, ty, aw, 254, TK_RADIUS_LG, USURF_PANEL, TK_CARBON);
     ugfx_text(UI_FONT_TAB, ax + 24, ty + 24, INK, "On this card");
     float ry = ty + 24 + 26 + 4;
-    fmt_size(sz, sizeof sz, g->size_bytes);
-    ry = kv_row(ax + 24, ry, aw - 48, "Size", sz, INK);
+    fmt_item_size(sz, sizeof sz, g->size_bytes);
+    ry = kv_row(ax + 24, ry, aw - 48, "Size", sz[0] ? sz : "\xE2\x80\x94", INK);
     ry = kv_row(ax + 24, ry, aw - 48, "Version", g->version_name[0] ? g->version_name : "\xE2\x80\x94", INK);
     if (g->last_played > 0) { fmt_when(d, sizeof d, g->last_played); ry = kv_row(ax + 24, ry, aw - 48, "Last played", d, INK); }
     else ry = kv_row(ax + 24, ry, aw - 48, "Last played", "Not yet", MUTED);
     kv_row(ax + 24, ry, aw - 48, "Game ID", g->id, MUTED);
+}
+
+// PG_ITEM: the page of an installed engine, app, screen saver or store
+// bridge (and of a game whose engine is missing): what it is, where it came
+// from, version and size, licence and links, "Manage" for the action dialog;
+// for an engine the systems it plays and, in a list (ui_list.h), the
+// installed games that run on it, each opening its own page.
+#define ITEM_LIST_ID (ULIST_ID_MIN + 0xC0000)
+static ulist_t item_list;
+static struct pin_app_info item_a;
+static char item_key[65], item_plays[160], item_default[160];
+static uint32_t item_gen;
+static int *item_g, item_ng, item_gcap, item_other;   // inst[] indexes of the games that run on it; games of its systems on another engine
+static struct { char id[65], name[64], fmt[32]; } item_alt[4];   // the other installed engines for its systems
+static int item_nalt;
+static void item_join(char *o, size_t n, const char *s)
+{
+    if (o[0]) strncat(o, ", ", n - strlen(o) - 1);
+    strncat(o, s, n - strlen(o) - 1);
+}
+static void item_build(int k)
+{
+    item_ng = item_other = item_nalt = 0;
+    item_plays[0] = item_default[0] = 0;
+    memset(&item_a, 0, sizeof item_a);
+    if (pin_shell_app_get(inst[k].app, &item_a)) {
+        snprintf(item_a.id, sizeof item_a.id, "%s", inst[k].id);
+        snprintf(item_a.title, sizeof item_a.title, "%s", inst[k].title);
+        snprintf(item_a.type, sizeof item_a.type, "%s", inst[k].type);
+    }
+    if (strcmp(item_a.type, "engine")) return;
+    for (int i = 0; i < nfmts; i++) {
+        const struct pin_format_info *f = &fmts[i];
+        int mine = -1;
+        for (int e = 0; e < f->n_engines; e++) if (!strcmp(f->engines[e].id, item_a.id)) mine = e;
+        if (mine < 0) continue;
+        item_join(item_plays, sizeof item_plays, f->name[0] ? f->name : f->format);
+        if (mine == f->default_engine) item_join(item_default, sizeof item_default, f->name[0] ? f->name : f->format);
+        for (int e = 0; e < f->n_engines && item_nalt < 4; e++) {
+            int dup = e == mine || inst_index(f->engines[e].id) < 0;
+            for (int q = 0; q < item_nalt; q++) if (!strcmp(item_alt[q].id, f->engines[e].id)) dup = 1;
+            if (dup) continue;
+            snprintf(item_alt[item_nalt].id, 65, "%s", f->engines[e].id);
+            snprintf(item_alt[item_nalt].name, 64, "%s", f->engines[e].name);
+            snprintf(item_alt[item_nalt++].fmt, 32, "%s", f->name[0] ? f->name : f->format);
+        }
+        for (int g = 0; g < ngames; g++) {
+            if (strcmp(games[g].format, f->format)) continue;
+            if (mine != f->default_engine) { item_other++; continue; }
+            int ik = inst_index(games[g].id);
+            if (ik < 0) continue;
+            if (item_ng == item_gcap) {
+                int nc = item_gcap ? item_gcap * 2 : 64;
+                int *ng = realloc(item_g, sizeof *ng * (size_t)nc);
+                if (!ng) break;
+                item_g = ng; item_gcap = nc;
+            }
+            item_g[item_ng++] = ik;
+        }
+    }
+    if (!item_plays[0]) snprintf(item_plays, sizeof item_plays, "%s", item_a.provides);
+}
+static const char *item_header(ulist_t *L, int i)
+{
+    static char h[64];
+    (void)L;
+    if (i) return 0;
+    snprintf(h, sizeof h, "%d installed game%s on it", item_ng, item_ng == 1 ? " runs" : "s run");
+    return h;
+}
+static void item_get(ulist_t *L, int i, ulist_row_t *r)
+{
+    static char sub[96], val[32];
+    const installed_t *e = &inst[item_g[i]];
+    int gi = game_index(e->id);
+    char d[40] = "";
+    if (e->last_played > 0) fmt_when(d, sizeof d, e->last_played);
+    snprintf(sub, sizeof sub, "%s%s%s%s", gi >= 0 ? games[gi].format_name : "", gi >= 0 && games[gi].format_name[0] ? " \xC2\xB7 " : "",
+             d[0] ? "Last played " : "Not played yet", d);
+    fmt_size(val, sizeof val, e->size);
+    r->title = e->title; r->sub = sub; r->value = val;
+    r->art = sto_art(L, e);
+    r->icon = UI_ICON_GAMEPAD; r->icol = MUTED;
+    r->chevron = 1;
+}
+static void draw_item_page(page_t *p)
+{
+    int k = inst_index(p->id);
+    if (k < 0) { pop_page(); return; }                 // uninstalled while its page was open
+    uint32_t gen = pin_shell_apps_generation();
+    if (strcmp(item_key, p->id) || item_gen != gen) {
+        item_build(k);
+        snprintf(item_key, sizeof item_key, "%s", p->id);
+        item_gen = gen;
+        ulist_reset(&item_list);
+    }
+    const struct pin_app_info *a = &item_a;
+    int eng = !strcmp(a->type, "engine"), app = !strcmp(a->type, "app"), br = !strcmp(a->type, "bridge"), sav = app && is_saver(a);
+    const char *kind = eng ? "Engine" : br ? "Store Bridge" : sav ? "Screen saver" : app ? "App" : "Game";
+    const char *what = eng ? "engine" : br ? "store bridge" : sav ? "screen saver" : app ? "app" : "game";
+    char meta[160], sz[32], d[40], b[200];
+    if (a->creator_name[0]) snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", kind, a->creator_name);
+    else snprintf(meta, sizeof meta, "%s", kind);
+    float by = detail_top(a->id, a->title, meta), bx = SX;
+    if (app && !sav) {
+        if (button(710, bx, by, "Open", UI_ICON_PLAY, BTN_PRIMARY) == 2) { launch_app(a->id, a->title); return; }
+        bx += btn_w("Open", UI_ICON_PLAY, 0) + TK_SPACE_2;
+    } else if (sav && ui_saver_preview) {
+        if (button(710, bx, by, "Preview", UI_ICON_PLAY, BTN_PRIMARY) == 2 && ui_saver_preview(a->id) < 0)
+            toast(TO_WARN, UI_ICON_ALERT, "Couldn\xE2\x80\x99t start it", "Try again in a moment");
+        bx += btn_w("Preview", UI_ICON_PLAY, 0) + TK_SPACE_2;
+    }
+    int origin = pin_shell_app_origin(inst[k].app);
+    if (origin >= 0 && pin_shell_store_state() == PIN_STORE_READY) {
+        if (button(711, bx, by, "View in the store", UI_ICON_SEARCH, BTN_GLASS) == 2) { push_page(PG_STORE_GAME, a->id); return; }
+        bx += btn_w("View in the store", UI_ICON_SEARCH, 0) + TK_SPACE_2;
+    }
+    if (ui_storage && button(713, bx, by, "Manage", UI_ICON_GEAR, BTN_GLASS) == 2) open_app_dlg(k);   // uninstall, saves, move
+
+    float ty = 540;
+    int nl = ugfx_text_wrap(UI_FONT_ROW, SX, ty, INK, a->description[0] ? a->description : "No description yet.", 760, eng ? 3 : 8);
+    float ly = ty + nl * 32 + 20;
+    if (eng) {
+        item_list.id0 = ITEM_LIST_ID;
+        item_list.count = item_ng;
+        item_list.get = item_get;
+        item_list.header = item_header;
+        item_list.empty_icon = UI_ICON_GAMEPAD;
+        item_list.empty_title = item_other ? "No games run on it right now" : "No games for it yet";
+        item_list.empty_text = item_other ? "Another engine is the default for its systems (Settings > Engines)."
+                                          : "Games for its systems show up here once they are installed.";
+        float lh = HINT_Y - 12 - ly;                    // as tall as its rows, up to the room there is
+        if (item_ng > 0) lh = fminf(lh, ULIST_HDR_H + item_ng * 80 + 2 * ULIST_PAD);
+        int c = ulist(&item_list, SX, ly, 760, lh, frame_pressed, 0);
+        if (c >= 0 && c < item_ng) { push_page(PG_GAME, inst[item_g[c]].id); return; }
+    } else if (!app && !br && a->format[0]) {          // a game with no engine for its format
+        snprintf(b, sizeof b, "It needs an engine for %s games, and none is installed. Find one in the Store under Engines.",
+                 a->format_name[0] ? a->format_name : a->format);
+        ugfx_icon(UI_ICON_ALERT, SX, ly + 2, 28, TK_WARNING);
+        ugfx_text_wrap(UI_FONT_BODY, SX + 40, ly, MUTED, b, 720, 3);
+    }
+
+    float mx = 904, mw = 400;
+    snprintf(b, sizeof b, "About this %s", what);
+    ugfx_text(UI_FONT_TAB, mx, ty, INK, b);
+    float ky = ty + 34;
+    ky = kv_row(mx, ky, mw, "Kind", kind, INK);
+    if (a->creator_name[0]) ky = kv_row(mx, ky, mw, "Creator", a->creator_name, INK);
+    ky = kv_row(mx, ky, mw, "From", origin == PIN_SHELL_ORIGIN_SIDELOADED ? "Sideloaded" : origin >= 0 ? store_name(origin) : "A store you removed",
+                origin == PIN_SHELL_ORIGIN_SIDELOADED ? TK_WARNING : origin >= 0 ? INK : MUTED);
+    if (eng) {
+        ky = kv_row(mx, ky, mw, "Plays", item_plays[0] ? item_plays : "\xE2\x80\x94", INK);
+        if (strcmp(item_plays, item_default)) ky = kv_row(mx, ky, mw, "Default for", item_default[0] ? item_default : "None of them", item_default[0] ? INK : MUTED);
+        for (int q = 0; q < item_nalt; q++) {          // a system with several engines: the way to the others
+            snprintf(b, sizeof b, "Also for %s", item_alt[q].fmt);
+            float vw = fminf(ugfx_text_w(UI_FONT_META_BOLD, item_alt[q].name), mw - 170) + 30;
+            int f = focusable(715 + q, mx - 8, ky + 3, mw + 16, 40, 10, 0);
+            ugfx_text(UI_FONT_META, mx, ky + 9, MUTED, b);
+            ugfx_text_fit(UI_FONT_META_BOLD, mx + mw - vw, ky + 9, TK_RASPBERRY_LIGHT, item_alt[q].name, vw - 30);
+            ugfx_icon(UI_ICON_CHEVRON, mx + mw - 24, ky + 10, 24, TK_RASPBERRY_LIGHT);
+            fx_end();
+            ugfx_rect(mx, ky + 44, mw, 1, TK_SLATE);
+            ky += 45;
+            if (f == 2) { push_page(PG_ITEM, item_alt[q].id); return; }
+        }
+    }
+#ifdef PIN_SHELL_HAS_LICENCE
+    licence_block(740, mx, ky, mw, LIC_APP, a->id);
+#else
+    draw_links(mx, ky + 14, a->links, a->n_links, mw);
+#endif
+
+    float ax = (float)W - SX - 424, aw = 424;
+    ugfx_surface(ax, ty, aw, 254, TK_RADIUS_LG, USURF_PANEL, TK_CARBON);
+    ugfx_text(UI_FONT_TAB, ax + 24, ty + 24, INK, "On this card");
+    float ry = ty + 24 + 26 + 4;
+    ui_app_usage_t u;
+    fmt_size(sz, sizeof sz, sto_usage(a->id, &u) == 0 ? u.app_bytes + u.save_bytes + u.suspend_bytes : inst[k].size);
+    ry = kv_row(ax + 24, ry, aw - 48, "Size", sz, INK);
+    ry = kv_row(ax + 24, ry, aw - 48, "Version", a->version_name[0] ? a->version_name : "\xE2\x80\x94", INK);
+    if (eng) { snprintf(b, sizeof b, "%d", item_ng); ry = kv_row(ax + 24, ry, aw - 48, "Games on it", b, item_ng ? INK : MUTED); }
+    else if (a->last_played > 0) { fmt_when(d, sizeof d, a->last_played); ry = kv_row(ax + 24, ry, aw - 48, "Last used", d, INK); }
+    else ry = kv_row(ax + 24, ry, aw - 48, "Last used", "Not yet", MUTED);
+    kv_row(ax + 24, ry, aw - 48, "Package ID", a->id, MUTED);
+
+    if (dlg == DLG_NONE && (!focus || !find_item(it, nit, focus))) {      // first: the main button, then whatever there is
+        static const int pref[] = { 710, 711, 713, ITEM_LIST_ID, 740 };
+        focus = 0;
+        for (int i = 0; i < 5 && !focus; i++) if (find_item(it, nit, pref[i])) focus = pref[i];
+        if (!focus) { item(799, SX, ty, 760, 120, 0); focus = 799; }     // nothing to choose: the page still holds the focus (Back leaves)
+    }
 }
 
 static void draw_store_game_page(page_t *p)
@@ -4878,11 +5702,17 @@ static void draw_store_game_page(page_t *p)
     } else pin_shell_store_detail(p->id, &sdet);
     struct pin_store_game *s = &sdet.s;
     char meta[200], sz[32], ab[24], rc[32];
-    fmt_size(sz, sizeof sz, s->size_bytes);
-    if (s->creator_name[0]) snprintf(meta, sizeof meta, "%s \xC2\xB7 %s \xC2\xB7 %s", s->category, s->creator_name, sz);
-    else snprintf(meta, sizeof meta, "%s \xC2\xB7 %s", s->category, sz);
+    fmt_item_size(sz, sizeof sz, s->size_bytes);
+    if (s->creator_name[0]) snprintf(meta, sizeof meta, "%s \xC2\xB7 %s%s%s", s->category, s->creator_name, size_sep(sz), sz);
+    else snprintf(meta, sizeof meta, "%s%s%s", s->category, size_sep(sz), sz);
     float by = detail_top(s->id, s->title, meta);
-    store_actions(720, SX, by, s, 0);
+    float sbx = store_actions(720, SX, by, s, 0);
+    {                                    // installed, and not a game (those have Play): the way to its own page
+        struct pin_dl_status ds;
+        pin_shell_download_status(s->id, &ds);
+        if (ds.state != PIN_DL_FAILED && game_index(s->id) < 0 && inst_index(s->id) >= 0 && sbx + btn_w("On this console", UI_ICON_INFO, 0) < (float)W - SX &&
+            button(728, sbx, by, "On this console", UI_ICON_INFO, BTN_GLASS) == 2) { push_page(PG_ITEM, s->id); return; }
+    }
     if (!focus || ((focus == 720 || focus == 727) && !find_item(it, nit, focus))) {   // main action first (not the creator)
         static const int pref[] = { 727, 720, 721, 723, 725, 722, 726 };
         for (int k = 0; k < 7; k++) if (find_item(it, nit, pref[k])) { focus = pref[k]; break; }
@@ -4906,11 +5736,14 @@ static void draw_store_game_page(page_t *p)
     else ugfx_text(UI_FONT_META, SX, sy + sh + 22, MUTED, "No ratings yet");
 
     float mx = 904, mw = 400;
-    ugfx_text(UI_FONT_TAB, mx, ty, INK, "About this game");
+    const char *about = !strcmp(s->type, "engine") ? "About this engine" : !strcmp(s->type, "bridge") ? "About this store bridge" :
+                        !strcasecmp(s->category, "Screen savers") || !strcasecmp(s->category, "screensaver") ? "About this screen saver" :
+                        !strcmp(s->type, "app") ? "About this app" : "About this game";
+    ugfx_text(UI_FONT_TAB, mx, ty, INK, about);
     if (s->pending || s->dev) {
         badge_t db[2];
         int nd = store_badge_add(s, db, 0, 2);
-        badges(mx + ugfx_text_w(UI_FONT_TAB, "About this game") + 16, ty - 4, db, nd);
+        badges(mx + ugfx_text_w(UI_FONT_TAB, about) + 16, ty - 4, db, nd);
     }
     float ky = ty + 34;
     ky = kv_row(mx, ky, mw, "Category", s->category[0] ? s->category : "\xE2\x80\x94", INK);
@@ -4947,7 +5780,11 @@ static void draw_store_game_page(page_t *p)
         else snprintf(ro, sizeof ro, "%s (engine needed)", s->format_name);
         ky = kv_row(mx, ky, mw, !strcmp(s->type, "engine") ? "Engine" : "Runs on", ro, fi || !strcmp(s->type, "engine") ? INK : TK_WARNING);
     }
+#ifdef PIN_SHELL_HAS_LICENCE
+    licence_block(740, mx, ky, mw, LIC_STORE, s->id);
+#else
     draw_links(mx, ky + 14, sdet.links, sdet.n_links, mw);
+#endif
 
     float ax = (float)W - SX - 424, aw = 424;
     ugfx_surface(ax, ty, aw, 208, TK_RADIUS_LG, USURF_PANEL, TK_CARBON);
@@ -5267,6 +6104,13 @@ static void draw_dialog(void)
         btn[0] = "Cancel";
         btn[1] = sto_pending == 3 ? "Clear saves" : sto_pending == 4 ? "Delete it" : sto_pending >= 5 ? "Delete and uninstall" : "Uninstall";
         style[1] = BTN_DANGER; split = 1;
+        break;
+    case DLG_QR:
+        icon = UI_ICON_LINK; ic = TK_RASPBERRY_LIGHT; dw = 1080;
+        title = qr_label;
+        body = 0;
+        sysb = 1;
+        btn[0] = "Close";
         break;
     case DLG_PHONE: {
         ui_upload_t u;
@@ -5689,6 +6533,7 @@ static void draw_dialog(void)
             int a = clicked - 500;
             close_dlg();
             if (a == 7) { sto_run(7); break; }
+            if (a == 8) { open_details(sto_id); break; }
             ui_app_usage_t u;
             int ur = sto_usage(sto_id, &u);
             int has_susp = (ur == 0 && u.suspend_bytes) || (susp.present && !strcmp(susp.id, sto_id));
@@ -5997,13 +6842,14 @@ static float sys_dlg_body(int draw, float x, float y, float cw, int *clicked)
         int ur = sto_usage(sto_id, &u);
         int has_susp = (ur == 0 && u.suspend_bytes) || (susp.present && !strcmp(susp.id, sto_id));
         const ui_storage_t *s = ui_storage;
-        struct { const char *m, *sm; int icon, act, ok; ucol col; } r[5];
+        struct { const char *m, *sm; int icon, act, ok; ucol col; } r[6];
         int n = 0;
         r[n++] = (typeof(r[0])){ "Uninstall", "Keeps its saves, so you can pick up again later", UI_ICON_TRASH, 1, s && s->uninstall, INK };
         r[n++] = (typeof(r[0])){ "Uninstall and delete its saves", "Removes everything it stored on this console", UI_ICON_TRASH, 2, s && s->uninstall, TK_ERROR };
         if (ur != 0 || u.save_bytes) r[n++] = (typeof(r[0])){ "Clear saves", "Starts it fresh. Cloud saves aren\xE2\x80\x99t touched", UI_ICON_REFRESH, 3, s && s->clear_saves, INK };
         if (has_susp) r[n++] = (typeof(r[0])){ "Delete the suspended game", "Frees the space its frozen state takes", UI_ICON_PAUSE, 4, s && s->clear_suspend, INK };
         if (sto_move_to >= 0) r[n++] = (typeof(r[0])){ "Move", sto_move_label, UI_ICON_DOWNLOAD, 7, s && s->move, INK };
+        if (sto_dlg_details) r[n++] = (typeof(r[0])){ "Details", "Its page: what it is, version, licence and links", UI_ICON_INFO, 8, 1, INK };
         y += 32;
         if (draw && !focus) focus = ID_BTN(60);
         for (int i = 0; i < n; i++) {
@@ -6013,6 +6859,20 @@ static float sys_dlg_body(int draw, float x, float y, float cw, int *clicked)
             y += 80 + 10;
         }
         y -= 10;
+    }
+    if (dlg == DLG_QR) {                 // a web link: the code, what to do, the address in text
+        float qs = 440, tx = x + qs + 48, tw = cw - qs - 48;
+        y += 24;
+        if (draw) {
+            draw_qr(qr_url, x, y, qs);
+            ugfx_text(UI_FONT_TITLE_3, tx, y + 8, INK, "Scan to open on your phone");
+            float ty = y + 8 + 56;
+            ty += ugfx_text_wrap(UI_FONT_BODY, tx, ty, MUTED, "Point your phone\xE2\x80\x99s camera at the code. "
+                                 "This console has no web browser yet, so links open on another device.", tw, 4) * ugfx_line(UI_FONT_BODY) + 28;
+            ugfx_text(UI_FONT_META, tx, ty, MUTED, "Or type the address");
+            url_lines(1, UI_FONT_META_BOLD, tx, ty + 34, INK, qr_url, tw, 7);
+        }
+        y += qs;
     }
     if (dlg == DLG_PHONE) {
         ui_upload_t u;
@@ -6312,6 +7172,23 @@ static int hit_item(float x, float y)
     return best;
 }
 static int zone_of(int id) { const item_t *o = find_item(pit, npit, id); return o ? o->zone : -1; }
+// The pointer and an air mouse (a hand-held gyro pointer never holds still):
+// - hovering never moves the focus: the item under the pointer gets a light
+//   outline of its own (ptr_hover), the focus stays where keys put it;
+// - a key or D-pad press puts the pointer to sleep (hidden, no outline). A
+//   click wakes it, or a deliberate sweep: more than PTR_WAKE_PX within
+//   PTR_WAKE_MS. Hand tremor does neither;
+// - no real move (PTR_STILL_PX from where it last rested) for 5 s: asleep too.
+#define PTR_WAKE_PX  80.0f
+#define PTR_WAKE_MS  300
+#define PTR_STILL_PX 12.0f
+static int ptr_hover;                    // item under the awake pointer (0 = none)
+static int ptr_asleep = 1;
+static float wake_x, wake_y, rest_x, rest_y;
+static long wake_t = -100000;
+static void ptr_sleep(void) { ptr_asleep = 1; ptr_hover = 0; wake_x = ptr_x; wake_y = ptr_y; wake_t = now_ms; }
+static void ptr_wake(void) { ptr_asleep = 0; rest_x = ptr_x; rest_y = ptr_y; ptr_t = now_ms; }
+static float ptr_dist2(float x, float y) { return (ptr_x - x) * (ptr_x - x) + (ptr_y - y) * (ptr_y - y); }
 // Mouse input -> pointer, hover and the actions it stands for (UIK_* bits).
 // Returns -1 when it handled the frame itself (a click on a tab).
 static int mouse_input(const ui_input_t *in, unsigned keys)
@@ -6321,8 +7198,7 @@ static int mouse_input(const ui_input_t *in, unsigned keys)
     ptr_click = 0;
     if (!in) return 0;
     ptr_held = in->mouse_held;
-    if (keys) scroll_hold = 0;                        // a key or button: the focus is the keyboard's again
-    if (keys && in->pad_last) ptr_on = 0;             // a pad: the pointer goes away
+    if (keys) { scroll_hold = 0; ptr_sleep(); }       // a key or button: the focus is the keyboard's, the pointer goes
     int moved = in->mouse_dx || in->mouse_dy;
     ptr_os = in->pointer_os;
     if (ptr_os) {                                     // the kernel's pointer: position and visibility are its
@@ -6337,17 +7213,18 @@ static int mouse_input(const ui_input_t *in, unsigned keys)
         ptr_x = clampf(ptr_x + in->mouse_dx * g, 0, (float)W - 1);
         ptr_y = clampf(ptr_y + in->mouse_dy * g, 0, (float)H - 1);
     }
-    if (ptr_os) ;
-    else if (moved || in->mouse_down || in->mouse_wheel || in->mouse_pan) {
-        if (!ptr_on) moved = 1;                       // shown again: hover where it is
-        ptr_on = 1;
-        ptr_t = now_ms;
-    } else if (ptr_on && now_ms - ptr_t > 5000) ptr_on = 0;   // still for 5 s
-    unsigned out = 0;
-    if (moved && !text_active) {
-        int h = hit_item(ptr_x, ptr_y);
-        if (h && h != focus) { focus = h; scroll_hold = 1; }
+    (void)moved;
+    if (in->mouse_down) ptr_wake();                   // a click: the mouse is in use
+    else if (ptr_asleep && !keys) {                   // a sweep wakes it, tremor does not
+        if (now_ms - wake_t > PTR_WAKE_MS) { wake_x = ptr_x; wake_y = ptr_y; wake_t = now_ms; }
+        else if (ptr_dist2(wake_x, wake_y) > PTR_WAKE_PX * PTR_WAKE_PX) ptr_wake();
+    } else if (!ptr_asleep) {
+        if (ptr_dist2(rest_x, rest_y) > PTR_STILL_PX * PTR_STILL_PX) { rest_x = ptr_x; rest_y = ptr_y; ptr_t = now_ms; }
+        else if (now_ms - ptr_t > 5000) ptr_sleep();  // no real move for 5 s
     }
+    if (!ptr_os) ptr_on = !ptr_asleep;                // (the kernel's pointer shows and hides by itself)
+    ptr_hover = !ptr_asleep && !text_active ? hit_item(ptr_x, ptr_y) : 0;
+    unsigned out = 0;
     if (in->mouse_down & 1) {
         int h = hit_item(ptr_x, ptr_y);
         if (text_active) { text_active = 0; search_dirty = 1; }
@@ -6417,6 +7294,9 @@ static void draw_pointer(void)
     static float a;
     float want = ptr_on ? 1 : 0;
     a = reduce_motion || want >= a ? want : fmaxf(0, a - dt * 5);     // shows at once, fades out in 0.2 s
+    // the hover outline: light, thinner than the focus ring, never on the focused item
+    const item_t *ho = ptr_hover && ptr_hover != focus ? find_item(pit, npit, ptr_hover) : 0;
+    if (ho) ugfx_rrect_line(ho->x - 3, ho->y - 3, ho->w + 6, ho->h + 6, ho->r + 3, 2, ucol_a(TK_FOCUS_RING_COLOR, 0.45f));
     if (ptr_os || a <= 0) return;
     if (!ptr_tex_ok) make_pointer_tex();
     if (ptr_tex_ok < 0) return;
@@ -6429,10 +7309,11 @@ static void draw_pointer(void)
 int ui_test_pointer(float *x, float *y) { *x = ptr_x; *y = ptr_y; return ptr_on; }
 void ui_test_pointer_warp(float x, float y)
 {
-    ptr_x = x; ptr_y = y; ptr_on = 1; ptr_t = now_ms;
-    int h = hit_item(x, y);
-    if (h && h != focus) { focus = h; scroll_hold = 1; }
+    ptr_x = x; ptr_y = y; ptr_on = 1;
+    ptr_wake();                                       // a warp is a deliberate move: awake, hover outline, no focus
+    ptr_hover = hit_item(x, y);
 }
+int ui_test_pointer_hover(void) { return ptr_asleep ? 0 : ptr_hover; }
 
 // ------------------------------------------------------------------ frame
 static void handle_input_(const ui_input_t *in, unsigned *pressed_out);
@@ -6455,6 +7336,7 @@ static void handle_input_(const ui_input_t *in, unsigned *pressed_out)
     act = 0;
     adj = 0;
     key_info = key_new_code = 0;
+    key_home = key_end = 0;
     unsigned pressed = edges(in);
     if (in) { hint_pad = in->pad_last; hint_style = in->pad_style; }
     if (pressed & UIK_INFO) key_info = 1;
@@ -6489,6 +7371,8 @@ static void handle_input_(const ui_input_t *in, unsigned *pressed_out)
         for (int i = 0; i < nn; i++) {
             if (nk[i] == 0x14 && ui_quake_hook && dlg == DLG_NONE) ui_quake_hook();   // Q: built-in Quake
             if (nk[i] == 0x0C) key_info = 1;                                       // I: details
+            if (nk[i] == 0x4A) key_home = 1;                                       // Home / End: the ends of a list
+            if (nk[i] == 0x4D) key_end = 1;
             if (nk[i] == 0x15) key_new_code = 1;                                   // R: new sign-in code
         }
     }
@@ -6525,15 +7409,17 @@ static void handle_input_(const ui_input_t *in, unsigned *pressed_out)
     // close, as with Left/Right on the tab bar). Triggers / PgUp / PgDn: a
     // page of rows up / down in the content (several nav steps).
     if ((pressed & (UIK_TAB_PREV | UIK_TAB_NEXT)) && (pressed & (UIK_TAB_PREV | UIK_TAB_NEXT)) != (UIK_TAB_PREV | UIK_TAB_NEXT)) {
+        // round the ends, as in the mini-dash: LB on Home is Settings, RB on Settings is Home
         int d = (pressed & UIK_TAB_NEXT) ? 1 : -1, to = screen;
-        do to += d; while (to >= 0 && to < SCR_N && !scr_shown(to));
+        for (int k = 0; k < SCR_N; k++) { to = (to + d + SCR_N) % SCR_N; if (scr_shown(to)) break; }
         // the user's choice: focus goes straight into the new screen's content
         // (its remembered item, else its first), once that screen is drawn
-        if (to >= 0 && to < SCR_N) { go_screen(to); focus = ID_TAB(screen); focus_into_until = now_ms + 1500; }
+        if (to != screen && scr_shown(to)) { go_screen(to); focus = ID_TAB(screen); focus_into_until = now_ms + 1500; }
         return;
     }
     if (!in_tabs && (pressed & (UIK_PAGE_UP | UIK_PAGE_DOWN)) && (pressed & (UIK_PAGE_UP | UIK_PAGE_DOWN)) != (UIK_PAGE_UP | UIK_PAGE_DOWN)) {
         int pd = (pressed & UIK_PAGE_DOWN) ? UIK_DOWN : UIK_UP;
+        if (focus >= ULIST_ID_MIN) return;           // in a list (ui_list.h): it moves by a page of its own rows
         for (int step = 0; step < 5; step++) { int n = nav_pick(pd, 1); if (!n) break; focus = n; }
         return;
     }
@@ -6595,7 +7481,10 @@ static void frame_hints(void)
     } else {
         int game_tile = fi && (!pg || pg->type == PG_SYSTEM) && (game_id_index(fi->id) >= 0 || shelf_id_index(fi->id) >= 0);
         h[n++] = (hint_t){ "Enter", game_tile ? "Play" : "Select" };
-        if (game_tile) h[n++] = (hint_t){ "I", "Details" };
+        int det_row = fi && !pg && screen == SCR_SETTINGS &&          // Storage rows of installed things, Engines rows
+                      ((set_section == SET_ENGINES && fi->id >= 640 && fi->id < 659) ||
+                       (set_section == SET_CARD && fi->id >= STO_LIST_ID && fi->id < STO_LIST_ID + sto_napps));
+        if (game_tile || det_row) h[n++] = (hint_t){ "I", "Details" };
         h[n++] = (hint_t){ "Tab", "Tabs" };
         h[n++] = (hint_t){ "Esc", "Back" };
         if (screen == SCR_HOME && !pg && ui_quake_hook) h[n++] = (hint_t){ "Q", "Quake" };
@@ -6606,6 +7495,7 @@ static void frame_hints(void)
 
 static void draw_frame(const ui_input_t *in, unsigned pressed)
 {
+    frame_pressed = pressed;
     uploads_left = 2;
     prefetch_idx=-1; prefetch_dist=0;
     nfloating_system_headers = 0;
@@ -6635,6 +7525,11 @@ static void draw_frame(const ui_input_t *in, unsigned pressed)
         case PG_TOOLKIT:    draw_toolkit_page(pg); break;
         case PG_SYSTEM:     draw_system_page(pg); hero = 1; break;
         case PG_LIBRARY:    draw_library(); break;
+        case PG_ITEM:       draw_item_page(pg); hero = 1; break;
+#ifdef PIN_SHELL_HAS_LICENCE
+        case PG_LICENCE:    draw_licence_page(pg); break;
+        case PG_LICTEXT:    draw_lictext_page(pg, pressed); break;
+#endif
         }
         pg = top_page();
         if (pg && pg == drawn_pg) {
@@ -6685,7 +7580,7 @@ static void draw_frame(const ui_input_t *in, unsigned pressed)
     {   // a code to read or a job to watch: no screen saver over it
         static int inhibited;
         page_t *tp = top_page();
-        int want = dlg == DLG_PHONE || dlg == DLG_PROGRESS || dlg == DLG_APP_JOB || (tp && tp->type == PG_SIGNIN);
+        int want = dlg == DLG_PHONE || dlg == DLG_QR || dlg == DLG_PROGRESS || dlg == DLG_APP_JOB || (tp && tp->type == PG_SIGNIN);
         if (want != inhibited && ui_saver_inhibit) ui_saver_inhibit(want);
         inhibited = want;
     }
@@ -6716,6 +7611,9 @@ void ui_test_collection_page(const char *kind) {
     else if (!strcmp(kind, "system") && nsys) push_page(PG_SYSTEM, systems[0].format);
     else if (!strcmp(kind, "creator")) push_page(PG_CREATOR, "id-software");
 }
+// "All stores" selected (the store agent's fault on v29: nothing visible happened with more than one store on)
+void ui_test_sideload_update_all(void){stores_refresh();store_pick=-1;store_apply_filter();struct pin_store_detail detail;if(!pin_shell_store_detail("com.orbit.starminer",&detail))request_store_update(&detail.s);}
+int ui_test_adopt_store(void){return dlg==DLG_ADOPT_UPDATE?adopt_update.store:-1;}
 void ui_test_sideload_update(void){stores_refresh();store_pick=0;struct pin_store_detail detail;if(!pin_shell_store_detail("com.orbit.starminer",&detail))request_store_update(&detail.s);}
 #endif
 void ui_test_info(ui_test_info_t *o)
@@ -6740,7 +7638,16 @@ int ui_test_game_app(int id)
     int i = game_id_index(id);
     return i >= 0 && i < ngames ? gapp[i] : -1;
 }
-void ui_test_set_focus(int id) { focus = id; }
+void ui_test_set_focus(int id) { focus = sto_test_id(id); }
+void ui_test_list_state(int s) { test_list_state = s; }
+int ui_test_open_app_dlg(const char *id) { int k = inst_index(id); if (k < 0) return -1; open_app_dlg(k); return 0; }   // the action dialog
+// The Storage list last frame: rows it has, rows laid out, get() calls, focused row (-1: focus elsewhere), scroll.
+void ui_test_list(int *count, int *rows, int *gets, int *cur, float *scroll)
+{
+    *count = sto_list.count; *rows = sto_list.stat_rows; *gets = sto_list.stat_get;
+    *cur = ulist_focused(&sto_list) ? focus - sto_list.id0 : -1;
+    *scroll = sto_list.scroll;
+}
 void ui_test_set_look(int glass, int smoke, int quality)   // test/pi_bench: the look, not saved
 {
     look_glass = glass == 2 ? UGLASS_BLUR : glass == 1 ? UGLASS_SIMPLE : UGLASS_OFF;
@@ -6874,8 +7781,12 @@ int ui_debug_navigate(const char *target,const char *id)
     int gi=game_index(id);
     if(details){
         if(gi>=0){debug_screen_top(app.format[0]?SCR_SYSTEMS:SCR_GAMES);push_page(PG_GAME,id);focus_into_until=0;return 0;}
-        // Apps, engines and games missing an engine use the installed inspector.
-        for(int i=0;i<ninst;i++)if(!strcmp(inst[i].id,id)){debug_screen_top(SCR_SETTINGS);set_section=SET_CARD;focus=600+SET_CARD;focus_into_until=0;open_app_dlg(i);return 0;}
+        // Engines, apps, screen savers, bridges and games missing an engine have a page of their own (PG_ITEM).
+        if(inst_index(id)>=0){
+            if(!strcmp(app.type,"app"))debug_screen_top(SCR_APPS);
+            else{debug_screen_top(SCR_SETTINGS);set_section=!strcmp(app.type,"engine")?SET_ENGINES:SET_CARD;}
+            push_page(PG_ITEM,id);focus_into_until=0;return 0;
+        }
         return -38;
     }
     if(!strcmp(app.type,"app")){launch_app(app.id,app.title);return 0;}

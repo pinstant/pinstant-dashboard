@@ -6,7 +6,7 @@
 # Plus Jakarta Sans, OFL).
 #   python art/make_media.py [path/to/Pi400ConsoleProject]
 # The output is committed; pin build does not run this.
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: GPL-2.0-or-later
 import os
 import sys
 from PIL import Image, ImageDraw, ImageFilter, ImageFont

@@ -15,7 +15,7 @@
       "value": 3
     },
     "description": "Test tool: the dashboard's drawing code with stand-in data, timing the GPU per screen and look. Writes a table to the log. Touches none of the console's settings or storage.",
-    "license": "GPL-2.0-only",
+    "license": "GPL-2.0-or-later",
     "links": [],
     "media": {
       "icon": "media/icon.png",

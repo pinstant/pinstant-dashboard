@@ -3,8 +3,8 @@
   "manifest": {
     "id": "org.pinstant.dashboard",
     "title": "Pinstant Dashboard",
-    "version": 29,
-    "version_name": "2026.12.11",
+    "version": 30,
+    "version_name": "2026.12.11b",
     "creator": {
       "id": "pinstant",
       "name": "Pinstant"
@@ -15,7 +15,29 @@
       "value": 3
     },
     "description": "The Pinstant dashboard: native Games, Emulated games grouped under each system wordmark, Apps, Store and Settings. Installs, updates and launches games, manages suspends and cloud saves, and offers developer-mode controls.",
-    "license": "GPL-2.0-only",
+    "license": "GPL-2.0-or-later",
+    "third_party": [
+      {
+        "name": "Pinstant SDK and runtime",
+        "license": "MIT"
+      },
+      {
+        "name": "QR Code generator library",
+        "license": "MIT",
+        "copyright": "Project Nayuki",
+        "url": "https://www.nayuki.io/page/qr-code-generator-library"
+      },
+      {
+        "name": "stb_image",
+        "license": "MIT OR public domain",
+        "copyright": "Sean Barrett"
+      },
+      {
+        "name": "Plus Jakarta Sans",
+        "license": "OFL-1.1",
+        "copyright": "The Plus Jakarta Sans Project Authors"
+      }
+    ],
     "links": [
       {
         "type": "source",

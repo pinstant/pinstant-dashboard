@@ -261,12 +261,15 @@ int  ui_test_item(int i, int *id, int *zone, int *lr);   // 0 ok, -1 past the en
 int  ui_test_game_app(int item_id);                    // shell app index, -1 for other controls
 int  ui_test_nav(int from, int dir, int zone);
 float ui_test_panel_scroll(void);                       // current content scroll (host tests)
+void ui_test_list(int *count, int *rows, int *gets, int *cur, float *scroll);   // the Storage list's last frame (ui_list.h)
+void ui_test_list_state(int s);   // the Storage list shown as: 0 it is, 1 loading, 2 empty, 3 error
 void ui_test_set_focus(int id);                       // move the focus (no other effect)
 void ui_test_set_look(int glass, int smoke, int quality);   // glass 0 off / 1 simple / 2 blur; ring; 1 = High (not saved)
 void ui_test_hide_focus(int on);                      // leave the focus ring / outline out (test/ui_host ring audit)
 int  ui_test_set_highlight(int smoke);                // Highlight: outline (0) or smoke ring; returns what it was (not saved)
 int  ui_test_pointer(float *x, float *y);              // 1 = the pointer is shown; where it is
-void ui_test_pointer_warp(float x, float y);           // put the pointer there (as if moved: hover)
+void ui_test_pointer_warp(float x, float y);           // put the pointer there (a deliberate move: awake, hover outline; never the focus)
+int  ui_test_pointer_hover(void);                      // the item with the hover outline (0 = none)
 int  ui_test_item_rect(int id, float r[4]);           // last frame's rect of item id (-1: not drawn)
 
 #endif

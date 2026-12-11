@@ -7,7 +7,7 @@
 // kernel that can place its picture (PLV1 place) the rectangle is a hole in
 // the dashboard's plane and the game's own frame shows through it; otherwise
 // the 640x360 still is drawn into the same rectangle.
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #ifndef UI_MORPH_H
 #define UI_MORPH_H
 

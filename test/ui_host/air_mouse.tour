@@ -1,0 +1,37 @@
+# An air mouse never holds still: hovering never moves the focus (only an outline),
+# a key hides the pointer, tremor does not wake it, a deliberate sweep or a click does.
+W:1500
+M:60,20
+W:100
+O:1
+A:752,72
+W:300
+o:101
+G:13
+S:hover_only
+A:1348,72
+W:300
+o:105
+G:13
+C:L
+W:600
+G:105
+S:clicked
+K:LEFT
+W:300
+O:0
+o:0
+G:104
+S:after_key
+M:3,0
+M:-3,1
+M:2,-1
+M:-2,0
+M:4,0
+M:-4,0
+W:300
+O:0
+o:0
+M:70,0
+W:100
+O:1

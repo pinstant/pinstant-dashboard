@@ -459,12 +459,17 @@ static void debug_suite(const char *mode)
         debug_check(ui_debug_navigate("app","dev.retro.nesbox")==-38,"engine launch unsupported");
     }else if(!strcmp(mode,"details")){
         debug_check(ui_debug_navigate("dashboard.details","com.idsoftware.quake")==0,"game details accepted");settle(200);ui_test_info(&t);ui_test_debug_state(&section,id);debug_check(t.screen==1&&t.page_type==1&&!strcmp(id,"com.idsoftware.quake"),"exact installed game page/id");
-        debug_check(ui_debug_navigate("dashboard.details","dev.pinstant.calculator")==0,"app inspector accepted");settle(200);ui_test_info(&t);ui_test_debug_state(&section,id);debug_check(t.screen==5&&t.dlg&&!strcmp(id,"dev.pinstant.calculator"),"exact installed app inspector/id");
+        // engines and apps have a page of their own (page type 11, PG_ITEM), not the Storage dialog
+        debug_check(ui_debug_navigate("dashboard.details","dev.pinstant.calculator")==0,"app details accepted");settle(200);ui_test_info(&t);ui_test_debug_state(&section,id);debug_check(t.screen==3&&t.page_type==11&&!t.dlg&&!strcmp(id,"dev.pinstant.calculator"),"exact installed app page/id");
+        debug_check(ui_debug_navigate("dashboard.details","dev.retro.nesbox")==0,"engine details accepted");settle(200);ui_test_info(&t);ui_test_debug_state(&section,id);debug_check(t.screen==5&&section==4&&t.page_type==11&&!t.dlg&&!strcmp(id,"dev.retro.nesbox"),"exact installed engine page/id");
+        {extern int ui_test_open_app_dlg(const char *);debug_check(ui_test_open_app_dlg("dev.retro.nesbox")==0,"action dialog opened");settle(200);}
         debug_check(ui_debug_navigate("dashboard.home",0)==-11,"busy dialog preserved");
     }else if(!strcmp(mode,"app")){
         debug_check(ui_debug_navigate("app","dev.pinstant.calculator")==0,"normal modal launch accepted");ui_mock_debug_calls(&launch,&resume,&quit,id);debug_check(launch==1&&!resume&&!quit&&!strcmp(id,"dev.pinstant.calculator"),"normal shell launch exact id");
     }else if(!strcmp(mode,"resume")){
-        debug_check(ui_debug_navigate("app","dev.lumen.neondrift")==0,"resume accepted");ui_mock_debug_calls(&launch,&resume,&quit,id);debug_check(!launch&&resume==1&&!quit&&!strcmp(id,"dev.lumen.neondrift"),"normal resume exact id");
+        // the kernel flags the game in memory as "saves changed" (against its older card copy): no question for that one
+        {extern void ui_mock_ram_saves_changed(int);ui_mock_ram_saves_changed(1);settle(200);}
+        debug_check(ui_debug_navigate("app","dev.lumen.neondrift")==0,"resume accepted");ui_test_info(&t);ui_mock_debug_calls(&launch,&resume,&quit,id);debug_check(!t.dlg&&!launch&&resume==1&&!quit&&!strcmp(id,"dev.lumen.neondrift"),"normal resume exact id, no saves question for the game in memory");
     }else if(!strcmp(mode,"confirm")){
         debug_check(ui_debug_navigate("app","dev.pinstant.blockdrop")==0,"normal suspend conflict handled");ui_test_info(&t);ui_mock_debug_calls(&launch,&resume,&quit,id);debug_check(t.dlg&&!launch&&!resume&&!quit,"confirmation shown without launch or quit");debug_check(ui_debug_navigate("dashboard.home",0)==-11,"confirm cannot be bypassed");
     }else if(!strcmp(mode,"job")){
@@ -546,7 +551,11 @@ int main(int argc, char **argv)
         else if (s[0] == 'W') { settle(atoi(s + 2)); }
         else if (s[0] == 'E') { // Open a collection through normal routes (or mock-only page setup).
             if (!strncmp(s + 2, "dashboard.", 10)) {
-                if (ui_debug_navigate(s + 2, 0)) { puts("COLLECTION ROUTE FAIL"); failures++; }
+                char tg[120];                // "E:dashboard.details <id>": a route with an id
+                snprintf(tg, sizeof tg, "%s", s + 2);
+                char *sp = strchr(tg, ' ');
+                if (sp) *sp++ = 0;
+                if (ui_debug_navigate(tg, sp)) { puts("COLLECTION ROUTE FAIL"); failures++; }
             } else {
                 if (!strcmp(s + 2, "library")) {
                     pin_shell_sign_in(); settle(9200); struct pin_account account; pin_shell_account(&account);
@@ -573,6 +582,10 @@ int main(int argc, char **argv)
             extern int ui_mock_adopt_queued(void),ui_mock_adopt_linked(void);
             const char *v=s+2;
             if(!strcmp(v,"request"))ui_test_sideload_update();
+            else if(!strcmp(v,"request-all")){extern void ui_test_sideload_update_all(void);ui_test_sideload_update_all();}   // with "All stores" selected
+            else if(!strncmp(v,"adopt-store=",12)){extern int ui_test_adopt_store(void);     // the store the confirm dialog attaches it to (-1: no dialog)
+                int got=ui_test_adopt_store(),ok=got==atoi(v+12);
+                printf("SIDELOAD %s: %s (%d)\n",v,ok?"PASS":"FAIL",got);if(!ok)failures++;}
             else if(!strncmp(v,"inbox=",6)){extern void ui_mock_inbox(int);ui_mock_inbox(atoi(v+6));}
             else if(!strncmp(v,"engine-gone=",12)){extern void ui_mock_engine_gone(const char *);ui_mock_engine_gone(v+12);}
             else if(!strncmp(v,"engine-delay=",13)){extern void ui_mock_engine_delay(int);ui_mock_engine_delay(atoi(v+13));}
@@ -669,6 +682,27 @@ int main(int argc, char **argv)
             if (t.npages != atoi(s + 2)) { printf("PAGES FAIL: %d open, want %s\n", t.npages, s + 2); failures++; }
         }
         else if (s[0] == 'F') { ui_test_set_focus(atoi(s + 2)); settle(200); }
+        else if (s[0] == 'e') { ui_test_list_state(atoi(s + 2)); settle(300); }   // e:<0|1|2|3> the Storage list's loading, empty, error states
+        else if (s[0] == 'u') {             // u:<label>,<min rows in the list>,<max rows laid out>[,<min focused row>[,<max focused row>]]
+            // the Storage list (ui_list.h): it is virtualised (what a frame lays out does not grow with the list)
+            // and the focus is where the keys should have put it; also times frames of the UI alone.
+            int cnt, rows, gets, cur, a[4] = { 0, 1 << 30, -1, 1 << 30 }, k = 0;
+            float sc;
+            char lab[64];
+            snprintf(lab, sizeof lab, "%s", s + 2);
+            char *c = strchr(lab, ',');
+            if (c) *c = 0;
+            for (const char *p = strchr(s + 2, ','); p && k < 4; p = strchr(p + 1, ',')) a[k++] = atoi(p + 1);
+            ui_test_list(&cnt, &rows, &gets, &cur, &sc);
+            uint64_t t0 = host_us();
+            for (int i = 0; i < 20; i++) frame(0, hid_rep, 16);
+            double ms = (host_us() - t0) / 20000.0;
+            frames += 20;
+            int ok = cnt >= a[0] && rows <= a[1] && cur >= a[2] && cur <= a[3];
+            printf("LIST %s %s: %d rows, %d laid out, %d get() calls, focus row %d, scroll %.0f, %.2f ms a frame (host, UI and software drawing)\n",
+                   lab, ok ? "PASS" : "FAIL", cnt, rows, gets, cur, sc, ms);
+            if (!ok) failures++;
+        }
         else if (s[0] == 'f') ring_audit(s + 2);       // f:<label>  measure the focus highlight of the focused item
         else if (s[0] == 'w') {                         // w:<label>,<KEY>,<n>  press KEY up to n times, measuring after each (stops when the focus stays)
             char lab[48]; snprintf(lab, sizeof lab, "%s", s + 2);
@@ -732,7 +766,7 @@ int main(int argc, char **argv)
         // the mouse (sets J:keys, as the dashboard does on mouse input):
         // M:<dx>,<dy> one move (mouse counts)   A:<x>,<y> put the pointer there (hover)
         // C:L | C:R  click (press, then release)   Y:<n> n wheel clicks in one frame (+ = up)
-        // O:<0|1>  assert the pointer is hidden / shown   G:<id> assert the focus
+        // O:<0|1>  assert the pointer is hidden / shown   G:<id> assert the focus   o:<id> assert the hover outline
         else if (s[0] == 'M' || s[0] == 'A' || s[0] == 'C' || s[0] == 'Y') {
             cur_pad = 0;
             if (s[0] == 'M') { m_dx = atoi(s + 2); m_dy = strchr(s, ',') ? atoi(strchr(s, ',') + 1) : 0; frame(0, hid_rep, 16); }
@@ -821,6 +855,11 @@ int main(int argc, char **argv)
             int on = ui_test_pointer(&x, &y), want = atoi(s + 2);
             printf("POINTER %s: %s at %.0f,%.0f (want %s)\n", on == want ? "PASS" : "FAIL", on ? "shown" : "hidden", x, y, want ? "shown" : "hidden");
             if (on != want) failures++;
+        }
+        else if (s[0] == 'o') {             // o:<id>  assert the item with the pointer's hover outline (0 = none)
+            int h = ui_test_pointer_hover(), ok = h == atoi(s + 2);
+            printf("HOVER %s: %d (want %s)\n", ok ? "PASS" : "FAIL", h, s + 2);
+            if (!ok) failures++;
         }
         else if (s[0] == 'G') {
             ui_test_info_t t;

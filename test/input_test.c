@@ -5,7 +5,7 @@
 // The observer installed before ours (the shell library's) keeps hearing the
 // kernel's events. main.c's shell calls are not stubbed (never called here):
 //   cc -w -I../../sdk/include -I../src/ui input_test.c -no-pie -Wl,--unresolved-symbols=ignore-all -o input_test && ./input_test
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>

@@ -6,7 +6,7 @@ O:1
 A:752,72
 W:300
 S:hover_games_tab
-G:101
+o:101
 D:mouse_hover_tab
 C:L
 W:600
@@ -55,6 +55,9 @@ K:DOWN
 W:300
 O:0
 M:3,0
+W:100
+O:0
+M:60,0
 W:100
 O:1
 W:5600

@@ -725,6 +725,8 @@ static int mock_live;               // Z:live: 0 off, 1 stills, 2 stills + the f
 // the card (a dropped frame each on hardware): ui_mock_scans().
 static int mock_scans[2];
 void ui_mock_scans(int *susp, int *conflicts) { *susp = mock_scans[0]; *conflicts = mock_scans[1]; }
+static int mock_ram_saves_changed;
+void ui_mock_ram_saves_changed(int on) { mock_ram_saves_changed = on; }
 static int m_susp_list_raw(ui_susp_t *o, int max);
 static int m_susp_list(ui_susp_t *o, int max)
 {
@@ -736,7 +738,8 @@ static int m_susp_list(ui_susp_t *o, int max)
 static int m_susp_list_raw(ui_susp_t *o, int max)
 {
     int n = 0;
-    if (mock_susp && n < max) { memset(&o[n], 0, sizeof o[n]); strcpy(o[n].id, mock[2].id); o[n].in_ram = 1; o[n].created_us = 1765000000000000LL; n++; }
+    if (mock_susp && n < max) { memset(&o[n], 0, sizeof o[n]); strcpy(o[n].id, mock[2].id); o[n].in_ram = 1; o[n].created_us = 1765000000000000LL;
+                                o[n].saves_changed = mock_ram_saves_changed; n++; }   // as the kernel reports it after a resume from the card
     if (mock_card_susp && n < max) { memset(&o[n], 0, sizeof o[n]); strcpy(o[n].id, "dev.pinstant.tinydungeon"); o[n].bytes = 12ull << 20; o[n].created_us = 1764990000000000LL;
                                      o[n].saves_changed = mock_cloud_on; n++; }   // Z:cloud: its saves changed since (played elsewhere)
     if (mock_ll_susp && n < max) { memset(&o[n], 0, sizeof o[n]); strcpy(o[n].id, "dev.homebrew.lunarlander"); o[n].bytes = 9ull << 20;
@@ -1698,5 +1701,118 @@ int ui_mock_live_under(int rect[4], const char **id)
     for (int i = 0; i < 4; i++) rect[i] = lv_place[i];
     *id = mock[2].id;
     return lv_alpha ? (lv_place[2] ? 1 : 2) : 0;
+}
+#endif
+
+// ---- licence and links (pin_shell.h PIN_SHELL_HAS_LICENCE): Quake is a full
+// entry (a GPL port with parts and a long text), every fifth game says nothing
+// (a package from before the fields), the rest are short MIT entries.
+#ifdef PIN_SHELL_HAS_LICENCE
+const char *pin_shell_link_label(const char *type)
+{
+    static const char *const k[][2] = {
+        { "website", "Website" }, { "source", "Source code" }, { "license", "Licence text" }, { "author", "Author" },
+        { "support", "Support" }, { "issues", "Report a problem" }, { "docs", "Documentation" },
+        { "community", "Community" }, { "donate", "Donate" },
+    };
+    for (unsigned i = 0; type && i < sizeof k / sizeof k[0]; i++) if (!strcmp(type, k[i][0])) return k[i][1];
+    return "Link";
+}
+static void lic_link(struct pin_licence *o, const char *type, const char *label, const char *url)
+{
+    struct pin_licence_link *l = &o->links[o->n_links++];
+    snprintf(l->type, sizeof l->type, "%s", type);
+    snprintf(l->label, sizeof l->label, "%s", label ? label : pin_shell_link_label(type));
+    snprintf(l->url, sizeof l->url, "%s", url);
+}
+static void lic_part(struct pin_licence *o, const char *name, const char *ver, const char *lic, const char *who, const char *url)
+{
+    struct pin_licence_part *p = &o->parts[o->n_parts++];
+    snprintf(p->name, sizeof p->name, "%s", name);
+    snprintf(p->version, sizeof p->version, "%s", ver);
+    snprintf(p->license, sizeof p->license, "%s", lic);
+    snprintf(p->copyright, sizeof p->copyright, "%s", who);
+    snprintf(p->url, sizeof p->url, "%s", url);
+    o->parts_total = o->n_parts;
+}
+static int mock_lic_text(int k, char *buf, int cap)
+{
+    if (strcmp(mock[k].id, "com.idsoftware.quake")) return 0;
+    int at = snprintf(buf, (size_t)cap, "EXAMPLE PUBLIC LICENCE\n                       Version 2 (preview text)\n\n"
+                      "This is stand-in text of the length and shape of a real licence, so the reader can be tried: "
+                      "long paragraphs, numbered sections, indented lines and a very long word.\n\n");
+    for (int s = 1; s <= 60 && at < cap - 400; s++)
+        at += snprintf(buf + at, (size_t)(cap - at), "  %d. You may copy and distribute verbatim copies of the Program\xE2\x80\x99s source code as you receive it, "
+                       "in any medium, provided that you conspicuously and appropriately publish on each copy an appropriate "
+                       "copyright notice and disclaimer of warranty; keep intact all the notices that refer to this Licence "
+                       "and to the absence of any warranty.\n\n    a) Section %d, clause a.\n    b) Section %d, clause b: "
+                       "https://example.org/a/very/long/address/that/does/not/have/any/space/in/it/section-%d/and/goes/on/for/a/while/yet\n\n", s, s, s, s);
+    if (at > cap - 1) at = cap - 1;
+    return at;
+}
+static int mock_licence(int k, struct pin_licence *o, int store)
+{
+    char u[200];
+    memset(o, 0, sizeof *o);
+    if (k % 5 == 4) return 0;                                  // an old package: nothing stated
+    if (!strcmp(mock[k].id, "com.idsoftware.quake")) {
+        snprintf(o->license, sizeof o->license, "GPL-2.0-only");
+        snprintf(o->copyright, sizeof o->copyright, "(c) 1996-1997 id Software, Inc.");
+        snprintf(o->note, sizeof o->note, "The engine is free software. The game data (pak0.pak) is id Software\xE2\x80\x99s shareware episode "
+                 "under its own licence, and is not source code.");
+        lic_link(o, "source", 0, "https://pinstant.ezmuze.co.uk/files/source/os-4-dashboard-28/SOURCE.md");
+        lic_link(o, "website", "id Software", "https://www.idsoftware.com");
+        lic_link(o, "license", 0, "https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt");
+        lic_link(o, "issues", 0, "https://example.org/pinstant/ports/issues/new?template=bug_report.md&labels=port%2Cquake&title=Quake%3A+");
+        lic_part(o, "Quake engine", "1.09", "GPL-2.0-only", "id Software, Inc.", "https://github.com/id-Software/Quake");
+        lic_part(o, "Pinstant SDK", "1.0.0", "MIT", "", "https://pinstant.ezmuze.co.uk/files/source/SOURCE.md");
+        lic_part(o, "mbedTLS", "3.6.8", "Apache-2.0 OR GPL-2.0-or-later", "The Mbed TLS Contributors", "");
+        lic_part(o, "stb_vorbis", "1.22", "MIT", "Sean Barrett", "");
+        lic_part(o, "Shareware episode data", "1.06", "id Software shareware licence", "id Software, Inc.", "");
+        o->text_size = 40000;
+        static char tmp[64 * 1024];
+        o->text_size = mock_lic_text(k, tmp, sizeof tmp);
+        return 0;
+    }
+    snprintf(o->license, sizeof o->license, "MIT");
+    snprintf(o->copyright, sizeof o->copyright, "(c) 2026 %s", mock[k].creator);
+    snprintf(u, sizeof u, "https://github.com/example/%s", mock[k].creator_id);
+    lic_link(o, "source", 0, u);
+    if (store) {
+        snprintf(u, sizeof u, "https://%s.example.org", mock[k].creator_id);
+        lic_link(o, "website", 0, u);
+    }
+    lic_part(o, "Pinstant SDK", "1.0.0", "MIT", "", "");
+    return 0;
+}
+int pin_shell_app_licence(int i, struct pin_licence *o)
+{
+    if (!o) return -1;
+    if (i >= installed_n() && i < pin_shell_app_count()) { memset(o, 0, sizeof *o); return 0; }
+    if (i < 0 || i >= installed_n()) return -1;
+    return mock_licence(i, o, 0);
+}
+int pin_shell_app_licence_text(int i, char *buf, int cap)
+{
+    if (!buf || cap < 2 || i < 0 || i >= installed_n()) return -1;
+    buf[0] = 0;
+    return mock_lic_text(i, buf, cap);
+}
+int pin_shell_store_licence(int s, const char *id, struct pin_licence *o)
+{
+    (void)s;
+    static struct pin_store_detail d;
+    int st = pin_shell_store_detail(id, &d), k = find(id);
+    if (st) return st;
+    if (k < 0) { memset(o, 0, sizeof *o); return 0; }         // a bridged entry: nothing stated
+    return mock_licence(k, o, 1);
+}
+int pin_shell_store_licence_text(int s, const char *id, char *buf, int cap)
+{
+    (void)s;
+    int k = find(id);
+    if (!buf || cap < 2 || k < 0) return -1;
+    buf[0] = 0;
+    return mock_lic_text(k, buf, cap);
 }
 #endif

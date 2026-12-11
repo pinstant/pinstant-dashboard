@@ -14,7 +14,7 @@
 // pin_shell_launch() inside ui.c (ui_suspend() first); on success it does
 // not return: the kernel runs the game and starts this shell again.
 //
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include <string.h>
 #include <stddef.h>
 #include <stdio.h>

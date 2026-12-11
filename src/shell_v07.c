@@ -8,7 +8,7 @@
 //   * restart: exit; the boot flow (sysboot.c) starts the active version again;
 //   * remote tools: reported off and not switchable from the package.
 //
-// SPDX-License-Identifier: GPL-2.0-only
+// SPDX-License-Identifier: GPL-2.0-or-later
 #include <string.h>
 #include <stdio.h>
 #include <pinstant/pin.h>
