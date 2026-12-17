@@ -62,7 +62,6 @@ void (*ui_saver_inhibit)(int on);
 int (*ui_bg_list)(char (*names)[48], int max);
 uint32_t *(*ui_bg_load)(const char *name, int *w, int *h);
 int pin_save_write(const char *p, const void *d, size_t l) { (void)p; (void)d; (void)l; return 0; }
-void (*ui_quake_hook)(void);
 int ui_init(int w, int h) { (void)w; (void)h; return 0; }
 void ui_frame(long ms, const ui_input_t *in) { (void)ms; (void)in; }
 void ui_suspend(void) {}

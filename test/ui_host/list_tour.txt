@@ -12,6 +12,9 @@ W:700
 D:list_storage
 N:list_storage
 K:DOWN
+K:UP
+u:above_list,14,40,-1,-1
+K:DOWN
 K:DOWN
 K:DOWN
 W:500
@@ -25,7 +28,7 @@ H:4D
 W:700
 D:list_end
 S:list_end
-u:end,14,40,18,18
+u:end,14,40,last,last
 H:4A
 W:700
 u:home,14,40,0,0
@@ -49,9 +52,9 @@ K:OK
 W:400
 D:list_filter_engines
 K:OK
-K:OK
 W:300
 F:4402
+K:OK
 W:600
 K:OK
 W:500

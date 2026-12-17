@@ -1,0 +1,13 @@
+Z:live,still
+Z:stay,on
+W:300
+D:res_home_0
+K:OK
+q:res_cycle,70,16,cycle
+W:600
+D:res_home_1
+K:OK
+q:res_cycle2,70,16,cycle
+W:600
+D:res_home_2
+Z:stay,off

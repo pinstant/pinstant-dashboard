@@ -107,8 +107,16 @@ void pgl_fx_tex2(unsigned texture);
  * every frame: pgl hashes the draws of a frame when the frame before it
  * made a call with the flag. */
 #define PGL_FX_BACKDROPS 4
+/* How far the backdrop blur's taps reach, as a share of the default (1.0;
+ * 0 < spread <= 2): 0.75 is about a quarter less blur. Read when a backdrop
+ * is made. */
+#define PGL_FX_HAS_BLUR_SPREAD 1
+extern float pgl_fx_blur_spread;
 #define PGL_FX_REUSE 1u
 #define PGL_FX_IF_SAME 2u
+/* Short-radius backdrop. Spread 0..1 controls two five-tap passes at 1/8
+ * resolution, without the 1/16 intermediate used by the wide filter. */
+#define PGL_FX_FINE_BLUR 8u
 unsigned pgl_fx_backdrop(int slot, int x, int y, int w, int h, unsigned flags);
 
 /* An off-screen layer at half resolution. Draws between layer_begin and
@@ -116,10 +124,37 @@ unsigned pgl_fx_backdrop(int slot, int x, int y, int w, int h, unsigned flags);
  * black; blend premultiplied). layer_end returns a GL texture name valid
  * until pgl_swap: draw it over the same rectangle with texture coordinates
  * 0..1 and glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA). Returns 0 from
- * layer_begin if unavailable (then draw directly). Slots as for backdrops. */
+ * layer_begin if unavailable (then draw directly). Slots as for backdrops.
+ * Flags: PGL_FX_REUSE keeps last frame's layer (the caller knows nothing in
+ * it changed). PGL_FX_IF_SAME: pgl keeps it while the draws inside it
+ * (vertices, state, effect parameters) and the rectangle are the same as
+ * when it was made and no texture was uploaded or deleted since; the draws
+ * still have to be made (they are hashed), but cost the GPU nothing. Pass it
+ * every frame. PGL_FX_LAYER_FULL: at the frame's own resolution, not half
+ * (a whole 1920x1080 screen is about 8 MB of GPU memory: give it back with
+ * pgl_fx_layer_free when it is not needed for a while). Drawn back 1:1 over
+ * an opaque frame with blending off, a full layer of opaque content comes
+ * out exactly as if it had been drawn on the frame. Inside a full layer a
+ * backdrop sees the frame and the layer's draws so far (as they will be on
+ * the frame); inside a half one pgl_fx_backdrop returns 0. */
 #define PGL_FX_LAYERS 2
+#define PGL_FX_LAYER_FULL 4u
+#define PGL_FX_HAS_FULL_LAYER 1
 int      pgl_fx_layer_begin(int slot, int x, int y, int w, int h, unsigned flags);
 unsigned pgl_fx_layer_end(void);
+/* Free a layer slot's GPU memory (made again by the next layer_begin). Not
+ * for the slot of a layer open or drawn in the frame being built. */
+void     pgl_fx_layer_free(int slot);
+
+/* Unseen draws. Between pgl_fx_unseen(1) and pgl_fx_unseen(0) (or the end
+ * of the frame) draws are kept for the backdrops made later in the frame,
+ * and count for PGL_FX_IF_SAME, but are not drawn on the frame itself: for
+ * what an opaque draw later in the frame covers completely (a dialog's
+ * frosted full screen drawn from a backdrop). A reused backdrop then costs
+ * those draws nothing on the GPU. When effects are not running in a frame
+ * (no backdrops can be made) the draws go to the frame as usual. */
+#define PGL_FX_HAS_UNSEEN 1
+void pgl_fx_unseen(int on);
 
 /* ---- PORTAL helpers (same code on every back-end) ---- */
 struct pgl_fx_portal {

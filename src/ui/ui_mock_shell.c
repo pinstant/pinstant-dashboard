@@ -93,7 +93,7 @@ static const mock_t mock[] = {
     { "dev.homebrew.spacelanes", "Space Lanes", "homebrew-hut", "Homebrew Hut", "Action", 3, 2, 1, 1, 37, 9, 1, 1764600000,
       0xE0A030, 0x301804,
       "Weave through five lanes of asteroids. A new homebrew game for the Atari 2600.", "game", "a2600", "homebrew,arcade" },
-    // apps ("type": "app"), installed: two utilities (modal), media, and a screen saver (Settings only)
+    // apps ("type": "app"), installed: two utilities (modal), media, a screen saver and a music visualiser (Settings only)
     { "dev.pinstant.calculator", "Calculator", "pinstant-labs", "Pinstant Labs", "Utilities", 0, 1, 1, 1, 0, 0, 1, 0,
       0x2F7A6B, 0x0B201C, "A calculator that opens over the dashboard.", "app", 0, "" },
     { "dev.pinstant.timer", "Timer", "pinstant-labs", "Pinstant Labs", "Utilities", 0, 1, 1, 1, 0, 0, 1, 0,
@@ -102,6 +102,8 @@ static const mock_t mock[] = {
       0xD87A4F, 0x33170B, "Your photos as a slideshow.", "app", 0, "" },
     { "dev.pinstant.starfield", "Starfield", "pinstant-labs", "Pinstant Labs", "Screen savers", 0, 1, 1, 1, 0, 0, 1, 0,
       0x1E2A6B, 0x05081A, "Stars drifting by.", "app", 0, "" },
+    { "dev.pinstant.shader.led-spectrum", "LED Spectrum Analyser", "pinstant", "Pinstant", "Screen savers", 0, 1, 1, 1, 0, 0, 1, 0,
+      0x30D0FF, 0x081830, "A music visualiser (Settings > Shaders > Add to audio rotation).", "app", "shadertoy", "shader,music,visualiser" },
     { "dev.lumen.pixelgarden", "Pixel Garden", "lumen-works", "Lumen Works", "Casual", 3, 5, 0, 1, 47, 203, 6, 0,
       0x5BC85B, 0x0F2E12,
       "Grow a garden one pixel at a time. Calm music, no timers, no fail states." },
@@ -117,7 +119,14 @@ static const mock_t mock[] = {
     // a Z-machine game the player owns, and the engine the store offers for it (not installed)
     { "dev.ifarchive.hollowmanor", "Hollow Manor", "homebrew-hut", "Homebrew Hut", "Adventure", 7, 1, 0, 1, 42, 15, 1, 0,
       0x6E4B8C, 0x1A1024,
-      "A text adventure in a house that rearranges itself at night.", "game", "zmachine" },
+      "A text adventure in a house that rearranges itself at night.\n\n"
+      "Every evening the halls of Hollow Manor shift: the library you mapped this morning is a conservatory by dusk, "
+      "and the staircase that led to the attic now ends in a wall of portraits whose eyes follow your lantern. "
+      "Keep a journal, trust nothing you drew, and listen to the house: it hums when a room is about to move.\n\n"
+      "Inside: more than sixty rooms, a dozen characters who remember what you told them, three endings and a "
+      "secret fourth for players who finish the manor's own story. Written for the Z-machine (version 5), it plays "
+      "on any Z-machine engine and saves anywhere.\n\n"
+      "Long description for the text box tours: it does not fit the store page's four lines.", "game", "zmachine" },
     { "dev.retro.zplay", "ZPlay", "retro-collective", "Retro Collective", "Engines", 3, 3, 0, 0, 44, 41, 1, 0,
       0x4BAA8C, 0x0C2018,
       "Plays Z-machine text adventures, versions 1 to 8.", "engine", "zmachine" },
@@ -247,10 +256,23 @@ static uint32_t *make_logo(const char *title, unsigned color, int *ow, int *oh)
     return p;
 }
 
+// UI_MOCK_NO_ART="3,5": those games have no card, cover or hero art (the
+// console keeps a screenshot for them: m_live_art).
+static int mock_no_art(int k)
+{
+    const char *s = getenv("UI_MOCK_NO_ART");
+    for (; s && *s; s++) {
+        if (atoi(s) == k && (s[0] >= '0' && s[0] <= '9')) return 1;
+        while (*s && *s != ',') s++;
+        if (!*s) break;
+    }
+    return 0;
+}
 static struct pin_image mock_art(int k, int kind)
 {
     struct pin_image g = { 0, 0, 0 };
     if (k < 0 || k >= NMOCK || kind < 0 || kind >= PIN_ART_KINDS) return g;
+    if ((kind == PIN_ART_CARD || kind == PIN_ART_COVER || kind == PIN_ART_HERO) && mock_no_art(k)) return g;
     if (!art_px[k][kind]) {
         int w = 0, h = 0;
         uint32_t *px = 0;
@@ -287,7 +309,7 @@ void ui_mock_cloud(int on) { mock_cloud_on = on; }
 static uint32_t card_gen = 1, games_gen = 1;
 static int job = 0;                    // 0 none, 1 format, 2 adopt
 static long job_t0;
-#define NINSTALLED 14                  // mock[0..13] are on the card (10 games and engines, 4 apps)
+#define NINSTALLED 15                  // mock[0..14] are on the card (10 games and engines, 5 apps: one a music visualiser)
 static int ngames_installed = NINSTALLED;   // format clears it
 
 void ui_stub_cycle_card(void)
@@ -302,8 +324,10 @@ void ui_stub_cycle_card(void)
 
 int64_t pin_shell_time(void) { return 1796499720 + ui_time_ms() / 1000; }   /* 2026-12-05 19:42 UTC */
 
+static void mock_adopt_tick(void);
 void pin_shell_poll(void)
 {
+    mock_adopt_tick();
     if (job && ui_time_ms() - job_t0 > 3500) {
         if (job == 1) ngames_installed = 0;
         job = 0;
@@ -366,7 +390,54 @@ static int extra_library(void)
     return n>0 && n<=10000 && installed_n() ? n : 0;
 #endif
 }
-int pin_shell_app_count(void) { return installed_n()+extra_library(); }
+// Microapp tabs (tour Z:tabs,...): three microapps with a tab of their own,
+// after everything else on the card (so no other tour's indices move).
+// Social on "Social", Jellyfin and DLNA sharing "Media"; Z:tabs,many adds
+// five more tabs (the top bar's overflow), Z:tabs,rm,<id> uninstalls one.
+static const struct { const char *id, *title, *creator, *desc, *colours, *manifest; } mtab[] = {
+    { "org.pinstant.micro.social", "Social", "Pinstant", "Your friends from the store: who is online and what they are playing, friend requests and chat.",
+      "dev.pinstant.timer", "{\"id\": \"org.pinstant.micro.social\", \"title\": \"Social\", \"presentation\": \"micro\", "
+      "\"tab\": {\"id\": \"social\", \"title\": \"Social\", \"icon\": \"users\"}, \"hide_from_apps\": true}" },
+    { "org.pinstant.jellyfin", "Jellyfin Music", "madninja", "Listen to the music on your Jellyfin server, and keep listening in the background.",
+      "dev.lumen.photoframe", "{\"id\": \"org.pinstant.jellyfin\", \"description\": \"a \\\"tab\\\": {\\\"id\\\": \\\"nope\\\"} in a string\", "
+      "\"tab\": {\"id\": \"media\", \"title\": \"Media\", \"icon\": \"play\"}, \"hide_from_apps\": true, \"tags\": [\"music\", {\"x\": [1, 2.5e3, null]}]}" },
+    { "org.pinstant.dlna", "DLNA Music", "madninja", "Browse music on your LAN's DLNA / UPnP servers and keep listening in the background.",
+      "dev.lumen.radiowaves", "{\"id\": \"org.pinstant.dlna\", \"tab\": {\"id\": \"media\", \"title\": \"Music & video\", \"icon\": \"play\"}, \"hide_from_apps\": true}" },
+    // Z:tabs,many
+    { "dev.test.weather", "Weather", "Test", "Forecasts.", "dev.pinstant.calculator", "{\"tab\": {\"id\": \"weather\", \"title\": \"Weather\"}}" },
+    { "dev.test.news", "Newsroom", "Test", "Headlines.", "dev.pinstant.calculator", "{\"tab\": {\"id\": \"news\", \"title\": \"News\"}, \"hide_from_apps\": true}" },
+    { "dev.test.podcasts", "Podcasts", "Test", "Shows.", "dev.pinstant.calculator", "{\"tab\": {\"id\": \"podcasts\", \"title\": \"Podcasts\"}, \"hide_from_apps\": true}" },
+    { "dev.test.clocks", "World Clocks", "Test", "Time zones.", "dev.pinstant.calculator", "{\"tab\": {\"id\": \"clocks\", \"title\": \"Clocks\", \"icon\": \"clock\"}, \"hide_from_apps\": true}" },
+    { "dev.test.photos", "Photos", "Test", "Albums.", "dev.pinstant.calculator", "{\"tab\": {\"id\": \"photos\", \"title\": \"Photos\", \"icon\": \"camera\"}, \"hide_from_apps\": true}" },
+    { "dev.test.broken", "Broken Tab", "Test", "A tab id that isn't allowed: no tab, stays on Apps.", "dev.pinstant.calculator", "{\"tab\": {\"id\": \"Bad Id!\"}, \"hide_from_apps\": true}" },
+};
+#define NMTAB ((int)(sizeof mtab / sizeof mtab[0]))
+static int find(const char *id);
+static int mini_only;
+static unsigned mtab_on;                    // bit k: mtab[k] installed
+static int mtab_n(void) { int n = 0; if (installed_n()) for (int k = 0; k < NMTAB; k++) n += (mtab_on >> k) & 1; return n; }
+static int mtab_at(int i)                   // app index -> mtab[], -1 not one
+{
+    i -= installed_n() + extra_library();
+    if (i < 0 || !installed_n()) return -1;
+    for (int k = 0; k < NMTAB; k++) if (((mtab_on >> k) & 1) && i-- == 0) return k;
+    return -1;
+}
+static int mtab_find(const char *id)
+{
+    for (int k = 0; k < NMTAB; k++) if (((mtab_on >> k) & 1) && !strcmp(mtab[k].id, id)) return k;
+    return -1;
+}
+void ui_mock_tabs(const char *cmd)
+{
+    if (!strcmp(cmd, "mini")) { mini_only = 1; mtab_on = 7u; }
+    else if (!strcmp(cmd, "on")) mtab_on |= 7u;
+    else if (!strcmp(cmd, "off")) { mini_only = 0; mtab_on = 0; }
+    else if (!strcmp(cmd, "many")) mtab_on = (1u << NMTAB) - 1;
+    else if (!strncmp(cmd, "rm,", 3)) { int k = mtab_find(cmd + 3); if (k >= 0) mtab_on &= ~(1u << k); }
+    games_gen++;
+}
+int pin_shell_app_count(void) { return installed_n()+extra_library()+mtab_n(); }
 
 static const struct { const char *f, *name, *lname, *maker, *desc; int kind, year, gen; } mfmt[] = {
     { "nes", "NES", "Nintendo Entertainment System", "Nintendo", "The 8-bit home console that brought arcade games home.", PIN_FORMAT_SYSTEM, 1983, 3 },
@@ -422,6 +493,27 @@ int pin_shell_format_get(int i, struct pin_format_info *o)
     }
     return -1;
 }
+static char pinned_cart[65], pinned_engine[65];
+int pin_shell_game_set_engine(const char *id, const char *engine)
+{
+    snprintf(pinned_cart, sizeof pinned_cart, "%s", id);
+    snprintf(pinned_engine, sizeof pinned_engine, "%s", engine);
+    games_gen++;
+    return 0;
+}
+static void mock_engine(struct pin_app_info *o)
+{
+    int ks[8], n = engines_for(o->format, ks);
+    if (!n) return;
+    int d = fmt_default[fmt_slot(o->format)];
+    if (d >= n) d = 0;
+    if (!strcmp(o->id, pinned_cart))
+        for (int i = 0; i < n; i++) if (!strcmp(mock[ks[i]].id, pinned_engine)) {
+            d = i; o->engine_pinned = 1;
+        }
+    strcpy(o->engine_id, mock[ks[d]].id);
+    strcpy(o->engine_name, mock[ks[d]].title);
+}
 int pin_shell_format_set_default(const char *f, const char *engine_id)
 {
     int ks[8], n = engines_for(f, ks);
@@ -467,6 +559,7 @@ int pin_shell_system_get(int i, struct pin_system_info *o)
 // unknown-system cartridge for a system without its own.
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
 #define STBI_NO_STDIO_FAILURE_STRINGS
 #include "../lib/stb_image.h"
 static struct pin_image mock_sys_icon(const char *f)
@@ -491,6 +584,11 @@ static struct pin_image mock_sys_icon(const char *f)
     return im;
 }
 #endif
+struct pin_image pin_shell_provider_art(const char *format, const char *engine, int kind)
+{
+    (void)format; (void)engine; (void)kind;
+    return (struct pin_image){ 0, 0, 0 };
+}
 struct pin_image pin_shell_system_art(int i, int kind)
 {
     int js[NMFMT], n = sys_list(js), ks[8];
@@ -588,12 +686,36 @@ int pin_shell_store_engine_for(const char *f, char *id, int n)
 }
 int pin_shell_app_get(int i, struct pin_app_info *o)
 {
-    if (i >= installed_n() && i < pin_shell_app_count()) {
+    int mk = mtab_at(i);
+    if (mk >= 0) {
+        memset(o, 0, sizeof *o);
+        strcpy(o->id, mtab[mk].id); strcpy(o->title, mtab[mk].title); strcpy(o->type, "app");
+        strcpy(o->creator_id, "test"); strcpy(o->creator_name, mtab[mk].creator);
+        strcpy(o->category, "Utilities"); strcpy(o->version_name, "1.0.0");
+        snprintf(o->description, sizeof o->description, "%s", mtab[mk].desc);
+        o->version = 1; o->playable = 1; o->sdk_api = 1; o->size_bytes = 3u << 20;
+        return 0;
+    }
+    if (i >= installed_n() && i < installed_n() + extra_library()) {
         memset(o,0,sizeof *o);
         snprintf(o->id,sizeof o->id,"test.library.game%05d",i);
         snprintf(o->title,sizeof o->title,"Library test %05d",i);
         strcpy(o->type,"game"); strcpy(o->category,"Arcade");
-        o->version=1; o->playable=1; o->sdk_api=1; return 0;
+        o->version=1; o->playable=1; o->sdk_api=1;
+        if (getenv("PINSTANT_UI_MOCK_CARTS")) {   // the library's extra entries as carts (Carts rows, a system's page)
+            static const char *w1[] = { "Moon", "Pixel", "Turbo", "Castle", "Neon", "Rocket", "Shadow", "Crystal" };
+            static const char *w2[] = { "Quest", "Racer", "Blaster", "Escape", "Garden", "Drift", "Tower" };
+            static const char *cat[] = { "Arcade", "Puzzle", "Platformer" };
+            int k = i - installed_n(), f = k % 2;
+            strcpy(o->format, f ? "a2600" : "nes");
+            strcpy(o->format_name, fmt_name(o->format));
+            mock_engine(o);
+            snprintf(o->title, sizeof o->title, "%s %s %d", w1[(k * 5) % 8], w2[(k * 3) % 7], k + 1);
+            strcpy(o->category, cat[k % 3]);
+            o->size_bytes = (uint64_t)(64 + (k * 37) % 512) * 1024;
+            o->last_played = k % 3 == 0 ? 1765000000 + k * 3600 : 0;
+        }
+        return 0;
     }
     if (i < 0 || i >= installed_n()) return -1;
     const mock_t *m = &mock[i];
@@ -604,7 +726,7 @@ int pin_shell_app_get(int i, struct pin_app_info *o)
     if (m->format && !is_engine(i)) {
         strcpy(o->format, m->format);
         strcpy(o->format_name, fmt_name(m->format));
-        strcpy(o->engine_name, default_engine_name(m->format));
+        mock_engine(o);
     }
     if (is_engine(i)) snprintf(o->provides, sizeof o->provides, "%s", m->format);
     o->version = mock_version[i]?mock_version[i]:m->version;
@@ -620,6 +742,7 @@ int pin_shell_app_get(int i, struct pin_app_info *o)
     snprintf(o->links[0].url, sizeof o->links[0].url, "https://github.com/example/%s", m->creator_id);
     o->size_bytes = (uint64_t)m->size_mb << 20;
     o->last_played = m->last_played;
+    o->duo = !strcmp(m->id, "com.idsoftware.quake") || !strcmp(m->id, "dev.homebrew.lunarlander");
     o->sdk_api = 1;
     o->playable = 1;
     return 0;
@@ -633,6 +756,7 @@ uint64_t pin_shell_app_art_revision(int i, int kind)
 struct pin_image pin_shell_app_art(int i, int kind)
 {
     struct pin_image g = { 0, 0, 0 };
+    if (mtab_at(i) >= 0) { int c = find(mtab[mtab_at(i)].colours); return mock_art(c >= 0 ? c : 0, kind); }
     return i < 0 || i >= pin_shell_app_count() ? g : mock_art(i<installed_n()?i:0, kind);
 }
 uint32_t pin_shell_apps_generation(void) { return games_gen; }
@@ -641,12 +765,23 @@ static int debug_launch_calls,debug_resume_calls,debug_quit_calls;
 static char debug_last_id[65];
 void ui_mock_debug_calls(int *launch,int *resume,int *quit,char id[65]){*launch=debug_launch_calls;*resume=debug_resume_calls;*quit=debug_quit_calls;snprintf(id,65,"%s",debug_last_id);}
 
+extern int ui_stay;                      // ui.h (included further down)
+extern void (*ui_stay_returned)(void);
+void ui_live_returned(const char *id);
+static char mock_stay_id[65];
+static void mock_stay_back(void) { if (mock_stay_id[0]) ui_live_returned(mock_stay_id); }
+void ui_mock_stay(int on) { ui_stay = on; ui_stay_returned = on ? mock_stay_back : 0; }
 int pin_shell_launch(const char *id)
 {
     debug_launch_calls++;snprintf(debug_last_id,sizeof debug_last_id,"%s",id);
     if (mock_susp && !strcmp(id, "dev.pinstant.blockdrop")) return -24;   // Neon Drift can't be suspended
     for (int i = 0; i < installed_n(); i++)          // apps: a modal app ran and was closed
         if (!strcmp(mock[i].id, id) && mock[i].type && !strcmp(mock[i].type, "app")) return 0;
+    if (mtab_find(id) >= 0) return 0;                // a tab's microapp: it ran over the dashboard and was closed
+    if (ui_stay) {                                   // resident: the game "ran" and was put away; we are still here
+        snprintf(mock_stay_id, sizeof mock_stay_id, "%s", id);
+        return 1;
+    }
     snprintf(launch_err, sizeof launch_err, "Mock data: %s can't really start", id);
     return -1;
 }
@@ -657,6 +792,18 @@ const char *pin_shell_launch_error(void) { return launch_err; }
 // today). Uninstalling the suspended game or an engine a game uses is refused,
 // with the kernel's kind of reason.
 #include "ui.h"
+#include "ui_gfx.h"
+
+static int m_app_tab(const char *id, ui_app_tab_t *out)
+{
+    int k = installed_n() ? mtab_find(id) : -1;
+    if (k < 0) { memset(out, 0, sizeof *out); return 0; }
+    if (mini_only) {
+        const char *mini = "{\"presentation\":\"micro\",\"minidash_tab\":{\"id\":\"media\",\"compact\":true},\"hide_from_apps\":true}";
+        return ui_app_tab_parse(mini, strlen(mini), out);
+    }
+    return ui_app_tab_parse(mtab[k].manifest, strlen(mtab[k].manifest), out);
+}
 static long sto_t0 = -1;
 static int sto_state;
 static char sto_text[48], sto_err[64];
@@ -725,6 +872,13 @@ static int mock_live;               // Z:live: 0 off, 1 stills, 2 stills + the f
 // the card (a dropped frame each on hardware): ui_mock_scans().
 static int mock_scans[2];
 void ui_mock_scans(int *susp, int *conflicts) { *susp = mock_scans[0]; *conflicts = mock_scans[1]; }
+// A lazy shell (UI_HOST_CLOUD_LAZY, default on): the conflicts' card read is a
+// worker's (mock_worker_reads), answered 120 ms later; conflicts then reads memory.
+static int mock_cl_lazy = -1, mock_worker_reads;
+static long mock_rescan_t;
+static unsigned mock_scan_gen;
+static int cl_lazy(void) { if (mock_cl_lazy < 0) { const char *e = getenv("UI_HOST_CLOUD_LAZY"); mock_cl_lazy = !e || atoi(e); } return mock_cl_lazy; }
+void ui_mock_worker_reads(int *n) { *n = mock_worker_reads; }
 static int mock_ram_saves_changed;
 void ui_mock_ram_saves_changed(int on) { mock_ram_saves_changed = on; }
 static int m_susp_list_raw(ui_susp_t *o, int max);
@@ -750,6 +904,7 @@ static int m_resume_id(const char *id)
 {
     debug_resume_calls++;snprintf(debug_last_id,sizeof debug_last_id,"%s",id);
     if (mock_susp && strcmp(id, mock[2].id)) return UI_E_NOSUSPEND;
+    if (ui_stay && !strcmp(id, mock[2].id)) { snprintf(mock_stay_id, sizeof mock_stay_id, "%s", id); return 1; }   // resident: it ran, was put away again, and we are still here
     if (!strcmp(id, mock[2].id)) mock_susp = 0;
     else if (!strcmp(id, "dev.pinstant.tinydungeon")) mock_card_susp = 0;
     else if (!strcmp(id, "dev.homebrew.lunarlander") && mock_ll_susp) mock_ll_susp = 0;
@@ -763,7 +918,17 @@ static int m_susp_del(const char *id)
     if (!strcmp(id, "dev.pinstant.tinydungeon") && mock_card_susp) { mock_card_susp = 0; return 0; }
     return -4;
 }
-static const ui_susp_calls_t m_susp = { m_susp_list, m_resume_id, m_to_card, m_susp_del };
+// The kernel's worker request (UI_HOST_CLOUD_LAZY on, as the cloud's): the
+// list is read by a "worker" (counted apart from the frame's reads).
+static int m_susp_list_worker(ui_susp_t *o, int max)
+{
+    if (!cl_lazy()) return UI_E_NOWORKER;
+    mock_worker_reads++;
+    int n = m_susp_list_raw(o, max);
+    for (int i = 0; i < n; i++) o[i].has_still = mock_live != 0;
+    return n;
+}
+static const ui_susp_calls_t m_susp = { m_susp_list, m_resume_id, m_to_card, m_susp_del, m_susp_list_worker };
 
 // Cloud suspends: Tiny Dungeon was also suspended on "Bedroom" (a conflict);
 // Lunar Lander was suspended on "Bedroom" 25 min ago (Home offers it), Space
@@ -778,7 +943,7 @@ static int mock_ll_cloud = 1;            // Lunar Lander's is in the cloud (and 
 static char mock_name[64] = "Living room";
 static int m_cloud_conflicts(ui_cloud_conflict_t *o, int max)
 {
-    mock_scans[1]++;
+    if (!cl_lazy()) mock_scans[1]++;
     if (!mock_cloud_on || !mock_conflict || !mock_card_susp || max < 1) return 0;
     memset(o, 0, sizeof *o);
     strcpy(o->id, "dev.pinstant.tinydungeon"); strcpy(o->title, "Tiny Dungeon");
@@ -846,8 +1011,20 @@ static void m_cloud_cancel(void) { mock_cl_t = 0; }
 static const char *m_cloud_name(void) { return mock_name; }
 static int m_cloud_set_name(const char *nm) { if (!nm[0] || strlen(nm) >= sizeof mock_name) return -1; snprintf(mock_name, sizeof mock_name, "%s", nm); return 0; }
 static void m_cloud_auto(int on) { (void)on; }
+static int m_cloud_rescan(void)
+{
+    if (!cl_lazy()) return 0;
+    if (!mock_rescan_t) { mock_rescan_t = ui_time_ms() | 1; mock_worker_reads++; }
+    return 1;
+}
+static unsigned m_cloud_scan_gen(void)
+{
+    if (mock_rescan_t && ui_time_ms() - mock_rescan_t >= 120) { mock_rescan_t = 0; mock_scan_gen++; }
+    return mock_scan_gen;
+}
 static const ui_cloud_t m_cloud = { m_cloud_conflicts, m_cloud_resolve, m_cloud_info, m_cloud_refresh, m_cloud_list,
-                                    m_cloud_download, m_cloud_remove, m_cloud_cancel, m_cloud_name, m_cloud_set_name, m_cloud_auto };
+                                    m_cloud_download, m_cloud_remove, m_cloud_cancel, m_cloud_name, m_cloud_set_name, m_cloud_auto,
+                                    m_cloud_rescan, m_cloud_scan_gen };
 // Theme pictures: two made-up "photos" (soft colour blobs), as if sent from a phone.
 extern int (*ui_bg_list)(char (*names)[48], int max);
 extern uint32_t *(*ui_bg_load)(const char *name, int *w, int *h);
@@ -858,8 +1035,28 @@ static int m_bg_list(char (*names)[48], int max)
     for (; k < 2 && k < max; k++) snprintf(names[k], 48, "%s", n[k]);
     return k;
 }
+static long long m_app_time(const char *id)             // installed: a made-up install time per game
+{
+    unsigned h = 2166136261u;
+    for (const char *p = id; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
+    return 1764000000LL + (long long)(h % 2000000u);
+}
 static uint32_t *m_bg_load(const char *name, int *w, int *h)
 {
+#ifdef UI_MOCK_ICON_DIR
+    if (!strcmp(name, UI_BG_BUILTIN)) {
+        size_t bn = 0;
+        const unsigned char *bd = ui_bg_builtin(&bn);
+        int ch;
+        unsigned char *d = stbi_load_from_memory(bd, (int)bn, w, h, &ch, 4);
+        if (!d) return 0;
+        uint32_t *px = malloc((size_t)*w * *h * 4);
+        for (int k = 0; px && k < *w * *h; k++)
+            px[k] = 0xFF000000u | (uint32_t)d[4*k] << 16 | (uint32_t)d[4*k+1] << 8 | d[4*k+2];
+        stbi_image_free(d);
+        return px;
+    }
+#endif
     int dunes = strstr(name, "dunes") != 0, W = 1600, H = 1000;   // not 16:9, so the crop shows
     uint32_t *p = malloc((size_t)W * H * 4);
     if (!p) return 0;
@@ -924,9 +1121,37 @@ static int mw_cancelled(const char *id) { (void)id; return 0; }
 static void mw_hello(void) { printf("WEB hello\n"); }
 static const ui_web_t m_web = { mw_next, mw_report, mw_cancelled, mw_hello };
 static int m_launch_check(const char *id) { return find(id) < 0 ? -4 : mock_susp && !strcmp(id, "dev.pinstant.blockdrop") ? -24 : 0; }   // as PIN_LAUNCH_F_CHECK
+static int m_shader(const char *id, unsigned texture, float *u, float *v)
+{
+    static int live;
+    if (!id) { live = 0; puts("MOCK wallpaper stopped"); return 0; }
+    if (!live) {
+        printf("MOCK wallpaper %s\n", id);
+        if (getenv("UI_HOST_SHADER_FAIL")) return -1;
+        uint32_t px[] = {0xff702444,0xff304073,0xff521050,0xff605124};
+        ugfx_mock_texture(texture, px, 2, 2);
+        live = 1;
+    }
+    *u = *v = 1;
+    return 0;
+}
 static int m_saver_preview(const char *id) { printf("MOCK screensaver_run %s\n", id); return 0; }
 static void m_saver_inhibit(int on) { printf("MOCK screensaver_inhibit %d\n", on); }
-void ui_mock_storage_install(void) { ui_storage = &m_storage; ui_launch_quit_ok = m_quit_ok; ui_bg_list = m_bg_list; ui_bg_load = m_bg_load; ui_phone_upload = &m_phone; ui_saver_preview = m_saver_preview; ui_saver_inhibit = m_saver_inhibit; ui_web = &m_web; ui_launch_check = m_launch_check; ui_susp_calls = &m_susp; ui_cloud = &m_cloud; }
+// Settings > Performance on the host: a console on Mild, warm, the governor stepping down.
+static int m_perf_status(ui_perf_t *o)
+{
+    memset(o, 0, sizeof *o);
+    o->ok = 1; o->arm_mhz = 1900; o->v3d_mhz = 550; o->temp_mc = 75400; o->throttled = 0x20000;
+    o->mode = 1; o->state = 4; o->arm_target = 1900; o->v3d_target = 550;
+    o->arm_min = 1200; o->arm_max = 2000; o->v3d_min = 400; o->v3d_max = 600;
+    o->arm_ceil = 2000; o->v3d_ceil = 600; o->ov = 6; o->cpu_pct = 71; o->gpu_pct = 46;
+    o->flags = getenv("UI_PERF_FLAGS") ? (unsigned)atoi(getenv("UI_PERF_FLAGS")) : 0;
+    return 0;
+}
+static void m_sys_restart(void) {}
+
+void ui_mock_storage_install(void) { ui_storage = &m_storage; ui_launch_quit_ok = m_quit_ok; ui_bg_list = m_bg_list; ui_bg_load = m_bg_load; ui_app_time = m_app_time; ui_phone_upload = &m_phone; ui_saver_preview = m_saver_preview; ui_shader_frame = m_shader; ui_saver_inhibit = m_saver_inhibit; ui_web = &m_web; ui_launch_check = m_launch_check; ui_app_tab = m_app_tab; ui_susp_calls = &m_susp; ui_cloud = &m_cloud; ui_perf_status = m_perf_status; ui_sys_restart = m_sys_restart; }
+
 // Small packages: the library installs them inside one poll, so no frame
 // ever sees the card busy. The generation moves (start, end), the state does not.
 int pin_shell_install_inbox(void)
@@ -938,14 +1163,15 @@ int pin_shell_install_inbox(void)
 }
 
 // ---------------------------------------------------------------- network / account
+int ui_mock_net_state = PIN_NET_ONLINE;     // ui_host x:offline
 void pin_shell_net(struct pin_shell_net_info *o)
 {
     memset(o, 0, sizeof *o);
-    o->state = PIN_NET_ONLINE;
-    strcpy(o->ip, "192.168.0.42");
+    o->state = ui_mock_net_state;
+    if (o->state == PIN_NET_ONLINE) strcpy(o->ip, "192.168.0.42");
     o->speed_mbps = 1000;
     strcpy(o->server, "store.local:8080");
-    o->server_ok = 1;
+    o->server_ok = o->state == PIN_NET_ONLINE;
 }
 static int acct = PIN_ACCT_SIGNED_OUT;
 static long acct_t0;
@@ -1265,6 +1491,38 @@ static void fill(int k, struct pin_store_game *o)
     if (!strcmp(m->id, "dev.homebrew.spacelanes")) o->pending = 1;          // the signed-in user's own, in review
     if (!strcmp(m->id, "dev.lumen.pixelgarden") && mock_dev_on()) o->dev = 1;   // a dev-channel build (developer mode)
 }
+#ifdef PIN_SHELL_HAS_WORK
+// The shell's worker: the host has none, so jobs run at once (as on a
+// console without one).
+int pin_shell_work_submit(struct pin_shell_work *w) { w->fn(w->arg); w->done = 1; return 1; }
+int pin_shell_work_done(const struct pin_shell_work *w) { return (int)w->done; }
+void pin_shell_work_stop(void) {}
+void pin_shell_work_stats(int *a, int *b) { if (a) *a = 0; if (b) *b = 0; }
+int pin_shell_art_pending(void) { return 0; }
+int pin_shell_art_waiting(void) { return 0; }
+#ifdef PIN_SHELL_HAS_WORK2
+int pin_shell_work_submit2(struct pin_shell_work *w, int prio) { (void)prio; return pin_shell_work_submit(w); }
+void pin_shell_work_cancel(struct pin_shell_work *w) { (void)w; }
+int pin_shell_work_io(void) { return 0; }
+void *pin_shell_file_read(uint32_t root, const char *path, size_t *len) { (void)root; (void)path; (void)len; return 0; }
+int pin_shell_file_write(uint32_t root, const char *path, const void *d, size_t len) { (void)root; (void)path; (void)d; (void)len; return -1; }
+int pin_shell_file_mtime(uint32_t root, const char *path, int64_t *t) { (void)root; (void)path; (void)t; return -1; }
+void pin_shell_lazy_apps(int on) { (void)on; }
+struct pin_image pin_shell_image_decode(const void *d, size_t n) { (void)d; (void)n; struct pin_image im = { 0, 0, 0 }; return im; }   /* the host never decodes on a worker */
+int pin_shell_apps_loading(void) { return 0; }
+#endif
+#endif
+#ifdef PIN_SHELL_HAS_NEWEST
+// The store's sort=updated list: the mock catalogue, last first (unfiltered).
+int pin_shell_store_newest_count(void) { return ui_time_ms() - browse_t0 < 400 ? -1 : NMOCK; }
+int pin_shell_store_newest(int i, struct pin_store_game *o)
+{
+    if (i < 0 || i >= NMOCK) return -1;
+    fill(NMOCK - 1 - i, o);
+    return 0;
+}
+void pin_shell_store_newest_refresh(void) {}
+#endif
 int pin_shell_store_result(int i, struct pin_store_game *o)
 {
     for (int k = 0; k < NMOCK; k++)
@@ -1413,6 +1671,14 @@ int pin_shell_store_adopt_update(int store,const char *sid,const char *id,int fr
     int k=find(id);if(k<0||store<0||store>=nstores||strcmp(mstores[store].id,sid)||mock_linked[k]||
       from!=(mock_version[k]?mock_version[k]:mock[k].version)||to<=from)return -1;
     mock_adopt_queued++;dl[k].active=1;dl[k].t0=ui_time_ms();dl[k].update=1;dl[k].adopt=1;dl[k].target=to;return 0;
+}
+// The shell links an adopted game when its update lands, whether or not a page is
+// showing its progress: so the mock's adopt jobs move on from the poll too
+// (pin_shell_download_status below does the linking).
+static void mock_adopt_tick(void)
+{
+    for (int k = 0; k < NMOCK; k++)
+        if (dl[k].active && dl[k].adopt) { struct pin_dl_status st; pin_shell_download_status(mock[k].id, &st); }
 }
 void pin_shell_download_status(const char *id, struct pin_dl_status *o)
 {
@@ -1648,6 +1914,7 @@ static uint32_t lv_scene(int kind, float u, float v)        // u, v in 0..1
     return lv_rgb(r, g, b);
 }
 static int lv_kind(const char *id) { return id && !strcmp(id, mock[2].id) ? 0 : 1; }
+static int lv_phase;
 // The picture of `id` at w x h (2x2 samples per pixel).
 void ui_mock_live_frame(const char *id, uint32_t *xrgb, int w, int h)
 {
@@ -1661,8 +1928,15 @@ void ui_mock_live_frame(const char *id, uint32_t *xrgb, int w, int h)
             }
             xrgb[y * w + x] = (r / 4) << 16 | (g / 4) << 8 | (b / 4);
         }
+    if (lv_phase > 0 && kind == 0) {                    // the game that runs on: something in it moves
+        int bw = w / 14, bh = h / 9, span = w - bw;
+        int t = (lv_phase * w / 90) % (2 * span);
+        int bx = t < span ? t : 2 * span - t, by = h / 2 - bh / 2;
+        for (int y = by; y < by + bh; y++)
+            for (int x = bx; x < bx + bw; x++) xrgb[y * w + x] = 0x00F2F2F2u;
+    }
 }
-static int lv_place[4], lv_alpha, lv_place_calls, lv_fail_place;
+static int lv_place[4], lv_alpha, lv_place_calls, lv_fail_place, lv_run, lv_rest_calls, lv_rest[2];
 static int m_live_still(const char *id, uint32_t *xrgb, int cap_px, ui_still_t *out)
 {
     ui_susp_t l[8];
@@ -1679,21 +1953,70 @@ static int m_live_view(const char *id, int *min_w, int *min_h)
 {
     if (mock_live < 2 || !mock_susp || strcmp(id, mock[2].id)) return 0;
     *min_w = 151; *min_h = 86;                          // as the kernel: 1/16 of 1920x1080 and a margin
-    return 1;
+    return lv_run ? 2 : 1;
 }
-static int m_live_place(int x, int y, int w, int h)
+static int m_live_place(int x, int y, int w, int h, int rest)
 {
     lv_place_calls++;
+    if (w && rest) { lv_rest_calls++; lv_rest[0] = w; lv_rest[1] = h; }
     if (w && lv_fail_place) return -22;
     if (w && (x < 0 || y < 0 || x + w > 1920 || y + h > 1080 || w < 151 || h < 86)) { printf("LIVE PLACE FAIL: %d,%d %dx%d\n", x, y, w, h); return -22; }
     lv_place[0] = x; lv_place[1] = y; lv_place[2] = w; lv_place[3] = h;
     return 0;
 }
 static int m_live_alpha(int on) { lv_alpha = on; return 0; }
-static const ui_live_t m_live = { m_live_still, m_live_view, m_live_place, m_live_alpha };
+static int m_live_art(const char *id, uint32_t *xrgb, int cap_px, ui_still_t *out)
+{
+    int k = -1;
+    for (int i = 0; i < NMOCK; i++) if (!strcmp(mock[i].id, id)) k = i;
+    if (k < 0 || !mock_no_art(k)) return -4;
+    if (cap_px < 960 * 540) return -28;
+    for (int y = 0; y < 540; y++)
+        for (int x = 0; x < 960; x++) xrgb[y * 960 + x] = lv_scene(1, (x + 0.5f) / 960, (y + 0.5f) / 540) & 0x00FFFFFFu;
+    if (out) { out->w = 960; out->h = 540; out->created_us = 0; }
+    return 0;
+}
+static int m_resolve(unsigned texture, unsigned w, unsigned h, unsigned radius, uint64_t *serial)
+{
+    if (!lv_run || w > 960 || h > 540 || radius > w/2 || radius > h/2) return -1;
+    lv_place[2] = 0;
+    if (*serial == (uint64_t)lv_phase+1) return 1;
+    uint32_t *dst = malloc(w*h*sizeof *dst);
+    if (!dst) return -1;
+    ui_mock_live_frame(mock[2].id, dst, w, h);
+    for (unsigned i=0; i<w*h; ++i)
+        dst[i] = 0xff000000u | ((dst[i]&255)<<16) | (dst[i]&0xff00) | ((dst[i]>>16)&255);
+    for (unsigned y = 0; y < radius; ++y) for (unsigned x = 0; x < radius; ++x) {
+        float dx = radius - x - 0.5f, dy = radius - y - 0.5f;
+        float a = radius + 0.5f - sqrtf(dx*dx + dy*dy);
+        if (a >= 1) continue;
+        uint32_t alpha = (uint32_t)(a <= 0 ? 0 : a*255 + 0.5f) << 24;
+        for (int k = 0; k < 4; k++) {
+            unsigned i = (k & 1 ? w-1-x : x) + (k & 2 ? h-1-y : y)*w;
+            dst[i] = (dst[i] & 0xffffff) | alpha;
+        }
+    }
+    ugfx_mock_texture(texture, dst, w, h);
+    free(dst);
+    *serial = (uint64_t)lv_phase+1;
+    return 0;
+}
+static const ui_live_t m_live = { m_live_still, m_live_view, m_live_place, m_live_alpha, m_live_art, m_resolve };
 // 0 off, 1 stills only (the morph draws the still), 2 the frozen game's frame
-// is a plane under the dashboard, 3 as 2 but the kernel refuses to place it.
-void ui_mock_live(int mode) { mock_live = mode > 2 ? 2 : mode; lv_fail_place = mode == 3; ui_live = mode ? &m_live : 0; }
+// is a plane under the dashboard, 3 as 2 but the kernel refuses to place it,
+// 4 the game is still running under the dashboard (the plane is live).
+void ui_mock_live(int mode)
+{
+    mock_live = mode > 2 ? 2 : mode; lv_fail_place = mode == 3; lv_run = mode == 4;
+    if (!lv_run) lv_phase = 0;
+    ui_live = mode ? &m_live : 0;
+}
+// The running game's clock (frames): > 0 moves something in its picture.
+void ui_mock_live_tick(void) { if (lv_run) lv_phase++; }
+// It ended by itself, or was frozen (mode 2 semantics from here on).
+void ui_mock_live_end(void) { lv_run = 0; lv_phase = 0; }
+// The size the "game" was last told to render at (a place with rest), and how often.
+int ui_mock_live_rest(int wh[2]) { wh[0] = lv_rest[0]; wh[1] = lv_rest[1]; return lv_rest_calls; }
 // What the "kernel" shows under the dashboard's plane: 1 and the rectangle
 // when the plane is presented with per-pixel alpha and a view is placed.
 int ui_mock_live_under(int rect[4], const char **id)
@@ -1788,7 +2111,7 @@ static int mock_licence(int k, struct pin_licence *o, int store)
 int pin_shell_app_licence(int i, struct pin_licence *o)
 {
     if (!o) return -1;
-    if (i >= installed_n() && i < pin_shell_app_count()) { memset(o, 0, sizeof *o); return 0; }
+    if (i >= installed_n() && i < pin_shell_app_count()) { memset(o, 0, sizeof *o); return 0; }   // (the large library, the tab apps)
     if (i < 0 || i >= installed_n()) return -1;
     return mock_licence(i, o, 0);
 }
@@ -1815,4 +2138,21 @@ int pin_shell_store_licence_text(int s, const char *id, char *buf, int cap)
     buf[0] = 0;
     return mock_lic_text(k, buf, cap);
 }
+#endif
+
+#ifdef PIN_SHELL_HAS_DASHBOARDS
+#ifdef TEST_MINIMAL_DASH
+static int selected_dashboard = 1;
+#else
+static int selected_dashboard;
+#endif
+int pin_shell_dashboard_count(void) { return 2; }
+int pin_shell_dashboard_get(int i, struct pin_dashboard_info *out) {
+    if (i < 0 || i > 1) return -1;
+    *out = i ? (struct pin_dashboard_info){"org.pinstant.minimal-dash","Minimal Dash",1,selected_dashboard}
+             : (struct pin_dashboard_info){"org.pinstant.dashboard","Pinstant Dashboard",51,!selected_dashboard};
+    return 0;
+}
+int pin_shell_dashboard_install(const char *id) { (void)id; return -1; }
+int pin_shell_dashboard_select(const char *id) { selected_dashboard = !strcmp(id,"org.pinstant.minimal-dash"); return 0; }
 #endif

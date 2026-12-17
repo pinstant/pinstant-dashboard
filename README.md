@@ -2,28 +2,46 @@
 
 The official installable Pinstant shell, app ID `org.pinstant.dashboard`. It is a standalone SDK application with its own source, design system, artwork and tests. It owns Home, Games, Emulated, Apps, Store, Settings, collection artwork, shell policy and navigation. It asks the kernel to perform privileged operations using the public SDK shell contract.
 
+## Shared dashboard library
+
+Both Store shells link the same static SDK path library, `pindash` in
+[lib.json](lib.json). The standard [entry point](main.c) requests the
+full layout. [Minimal Dash](minimal/main.c) registers a four-card shelf
+and draws its own headings. Both share the catalogue, art cache, focus
+and hints, game and Duo launch, resume, details pages, app tabs, Store,
+Settings, dialogs and updates. No shared library has to be installed on
+the console. An update to shared code takes effect in a shell when it
+is rebuilt and published.
+
+The Pi 400 and PC64 start with the full layout. Pocket has its own
+800 by 600 logical canvas and three-card layout. Its offline SDK adapter
+still compiles the UI from source. The Store packages target the Pi 400.
+
 ## Build
 
-Install the Pinstant SDK (source: <https://pinstant.ezmuze.co.uk/files/source/SOURCE.md>) and its documented LLVM/Python prerequisites. From the composition checkout:
+Use the sibling SDK with dashboard selection support. Run these from
+the platform checkout. Each project has a separate manifest and lock.
 
 ```sh
-python sdk/tools/pin.py package dashboard
+python sdk/tools/pin.py package dashboard --locked
+python sdk/tools/pin.py package dashboard/minimal --locked
 ```
 
-Or use `pin package` from this directory with the SDK tools on PATH. The package appears in dist/ as org.pinstant.dashboard-29.tar.zst. The installed shell retains its identity; each changed release needs a new version. Reserve a version through the normal store workflow before publication.
+Install Minimal Dash from the system Store with a game card present
+for the download cache. Choose **Use dashboard** to switch. You can
+also switch in **Settings > System**. The current shell stays selected
+until you confirm. Both packages stay on the system drive.
+
+To add a layout, point a new shell project's `pindash` dependency at
+this directory. See [pindash.h](src/ui/pindash.h) and the Minimal Dash
+entry point. Keep each shell ID and version sequence independent.
 
 ## Source layout
 
-- src/main.c and shell_v07.c: app entry, input glue, shell service calls.
-- src/ui: canonical dashboard layout, rendering, navigation, generated assets, mock shell.
-- src/lib: licensed QR and host image dependencies.
-- design/pinstant-ds: editable style tokens, brand masters, components.
-- tools/gen_tokens.py and tools/make_ui_assets.py: regenerate C/CSS tokens and art.
-- art/make_media.py: generate store artwork.
-- test/ui and test/ui_host: regression and visual preview tests.
-- test/support/pgl: host-only renderer snapshot from the kernel (not linked into packaged shell).
-
-The SDK public pin_shell.h and pin_abi.h are the shell contract. A firmware build can optionally embed the exact same dashboard sources as its fallback; the firmware supplies the compatible internal interface using PINSTANT_KERNEL_FALLBACK. The standalone dashboard package never needs kernel source.
+- `src/main.c` connects OS services and input to the library.
+- `src/ui/` holds screens, focus handling, artwork and the TV renderer.
+- `art/make_media.py` and `art/minimal.py` generate the Store assets.
+- `test/ui_host` uses the host renderer and a mock shell.
 
 ## Test
 
@@ -31,6 +49,9 @@ On a Linux/WSL host, with a sibling SDK or PINSTANT_SDK set to an absolute SDK p
 
 ```sh
 bash test/ui_host/build.sh
+MINIMAL_DASH=1 OUT=/tmp/compact bash test/ui_host/build.sh
+/tmp/compact/ui_host /tmp/compact/out test/ui_host/minimal.tour
+/tmp/compact/ui_host /tmp/compact/out test/ui_host/switch_dashboard.tour
 /tmp/uih/ui_host /tmp/uih/out
 python test/ui/test_system_cache.py
 python test/ui/test_group_headers.py
@@ -75,7 +96,42 @@ Used by Settings > Storage (everything installed, sort by size, name, kind or la
 
 Not converted: Settings > Engines (each row is a Left/Right choice, which the list's rows are not; it still stops at the bottom of the screen), the dashboard version dialog (a short list inside a dialog), the screen saver chooser (a grid of previews).
 
+## Carts, a system's page and the hero background
+
+**Hero background.** Whenever the focused item is a game, cart or app with art (or a system's tile on Carts), its hero fills the screen as the page's background on Home, Games, Carts, a system's page, Apps, the Store, the library and every detail page: 16:9, cover-scaled with the top right kept (`ugfx_image_cover_at`, as the SDK hero art guide says), darkened from the left and the bottom (`hero_scrim`), crossfading over `motion-hero` (`bg_hero` in `src/ui/ui.c`). It is the frame's first draw and opaque, so the background is not drawn under it. Without art the normal background shows. The old top bands (Home 700 px, detail pages 600 px) are gone; the Store's featured banner stays a panel. Store screenshots fill their 16:9 thumbnails and the 1600x900 viewer, cropped the same way (top right kept), never stretched.
+
+**Carts** groups carts by system. Each shelf has a full-width wordmark banner above it showing the current engine and cart count. Select the banner with OK or I to open the system page. Down moves into the shelf, Left and Right browse its carts, and Up returns to the banner. "Jump to system" focuses the chosen banner.
+
+**A system's page** (`PG_SYSTEM`): all its carts in the games grid under a toolbar: the engine that runs them (OK opens a list of the installed engines that can, to switch the system's default engine with `pin_shell_format_set_default`, as Settings > Engines does; with one engine OK opens its page, with none it looks for one in the store), the order (name A to Z, Z to A, recently played, recently added, largest), a search field (the keyboard or the OS keyboard) and filter chips (played, not played yet, suspended, and the carts' categories). The list is rebuilt only when one of these or the library changes. Back returns to Carts with the system's banner focused. Tour: `PINSTANT_UI_LARGE_LIBRARY=30 PINSTANT_UI_MOCK_CARTS=1 ui_host out test/ui_host/carts_systems.tour` (the mock's extra library entries become NES and Atari 2600 carts); `test/ui_host/carts_perf.tour` with `UI_HOST_STATS=1` for the predicted GPU cost per screen.
+
+## Microapp tabs
+
+An app's manifest can give it a tab of its own: `"tab": {"id": "media", "title": "Media", "icon": "play"}`. Apps that use the same id share the tab. With `"hide_from_apps": true` the app also leaves the Apps tab (the SDK's `docs/microapp-tabs.md` has the full rules). The shell reads the two fields from each installed `manifest.json` when the apps change (`ui_app_tab` in `src/main.c`, the parser is `ui_app_tab_parse` in `ui.c`).
+
+- **Order.** App tabs appear between Store and Settings, sorted by title. Known ids have built-in names (`media`, `social`, `music`, `video`).
+- **Icons.** The top bar shows each tab's icon and the active tab's title. A tab without a known icon gets an initial badge.
+- **Overflow.** The bar holds up to six app tabs. With more than six, the first five get individual tabs and the rest share **More**. The bar shifts left if needed to clear the status icons and clock.
+- **One app.** The tab is that app: its picture, what it is, Open and Details. OK opens it over the dashboard, as from Apps.
+- **Several apps.** A row of chips. The focused chip picks the app shown, and the choice is remembered in `tabs.json` in the dashboard's folder, written 2 s after the last change.
+- **Uninstall.** Uninstalling a tab's last app removes the tab. If it was on screen, Home takes its place.
+- **Controls.** Back, the bumpers and the hints work as on every tab.
+- **Debug route.** `dashboard.tab.<id>`.
+
+Tour: `test/ui_host/microapp_tabs_tour.txt`. It uses the mock's `Z:tabs,on|many|rm,<id>|off`, and asserts with `Z:tabs-want,<titles>` and `Z:tabs-apps,<id>,<0|1>`.
+
 ## Look: glass and the focus highlight
+Glass blur adjusts in 1% steps. The dashboard saves the exact percentage as `glass_blur_pct` and keeps `glass_blur` rounded to the mini-dash scale.
+At zero, glass uses tint alone. Card glass uses a 480×270 worker-filtered
+picture. Changing the slider leaves the main wallpaper texture in place.
+
+For live glass, build with SDK branch `glass-fine-7.2` (74d46c0) or later
+with PGL_FX_FINE_BLUR. The dashboard uses two filter passes at 1/8 resolution.
+The top bar copies just the top 160 pixels unless a toast or dialog needs a
+full backdrop. Older SDKs use the original spread range. Run
+`UI_HOST=/tmp/uih/ui_host python3 test/ui/test_glass_precision.py` to check
+legacy values and a saved 1% adjustment. Run the glass_blur_tour.txt host
+tour for captures at 0%, 50% and 100%.
+
 
 Settings > Theme > Style. Saved in `theme.json` as `"glass"` (`off`, `simple`, `blur`), `"highlight"` (`outline`, `smoke`) and `"effects"` (`balanced`, `high`); the kernel's parser ignores these keys.
 

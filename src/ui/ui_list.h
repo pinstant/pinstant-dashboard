@@ -11,11 +11,10 @@
 //     (and the focused row's neighbours, for the navigation). The cost of a
 //     frame does not depend on count. Row art is the owner's business inside
 //     get(): it is only asked for rows on screen, so a cache there is lazy.
-//   - focus: every row on screen is an ordinary focus item (id0 + index), so
-//     the ring, the mouse and Up/Down work as everywhere else. The list adds
-//     PgUp/PgDn (pad: triggers) by a page, Home/End, and acceleration when
-//     Up/Down is held (2, 4, then 8 rows a step); the focused row is kept in
-//     view with the usual smooth scroll.
+//   - the outline is one spatial focus target. Confirm enters the rows,
+//     Back returns to the outline. Arrows beyond the first or last row
+//     and horizontal directions return to spatial navigation. PgUp/PgDn,
+//     Home/End and held-direction acceleration stay local.
 //   - section headers (owner's header(i): a section starts at row i), the
 //     current one stays at the top of the viewport while its rows scroll.
 //   - a scrollbar when there is more than a viewport.
@@ -33,6 +32,7 @@
 #define ULIST_MARGIN  2
 #define ULIST_MAX_HDR 48
 #define ULIST_HDR_H   52.0f
+#define ULIST_WM_W    200.0f             // the wordmark box (ulist_row_t.wordmark)
 #define ULIST_PAD     10.0f              // above the first and under the last row: room for the focus ring
 
 typedef struct {
@@ -41,6 +41,8 @@ typedef struct {
     int icon;                            // a system icon (-1: none), or
     ucol icol;
     const utex *art;                     // a picture, drawn square and rounded
+    const tce_t *wordmark;               // or a system's wordmark, fitted in a wide box at the left (ULIST_WM_W),
+    const char *wm_text;                 // with this text in the box when there is no wordmark (0: an empty box)
     const char *badge;                   // a small pill before the value (0: none)
     ucol bcol;
     int chevron;                         // ">" at the right: OK opens something
@@ -65,6 +67,10 @@ typedef struct ulist {
     long last_dir_ms;
     int stat_rows, stat_get;             // rows laid out / get() calls in the last frame (tests)
 } ulist_t;
+
+static ulist_t *ulist_active;
+static int ulist_seen;
+static int ulist_down_target;  // crossed into a bottom list this frame
 
 static int key_home, key_end;            // Home / End pressed this frame (ui_frame)
 
@@ -97,8 +103,9 @@ static void ulist_one(ulist_t *L, int i, float x, float y, float w, float h, flo
         const char *ht = L->header(L, i);
         if (ht) ugfx_text(UI_FONT_META_BOLD, x + 28, vc(UI_FONT_META_BOLD, ry - ULIST_HDR_H + 8, ULIST_HDR_H - 8), MUTED, ht);
     }
-    int foc = focus == L->id0 + i;
-    int f = focusable(L->id0 + i, x + 12, ry + 3, w - 24 - 14, rh - 6, TK_RADIUS_MD, 1);
+    int active = ulist_active == L;
+    int foc = active && focus == L->id0 + i;
+    int f = active ? focusable(L->id0 + i, x + 12, ry + 3, w - 24 - 14, rh - 6, TK_RADIUS_MD, 1) : 0;
     if (vis) {
         ulist_row_t r;
         memset(&r, 0, sizeof r);
@@ -108,7 +115,15 @@ static void ulist_one(ulist_t *L, int i, float x, float y, float w, float h, flo
         if (foc) ugfx_surface(x + 12, ry + 3, w - 24 - 14, rh - 6, TK_RADIUS_MD, USURF_LIT, 0);
         else ugfx_rect(x + 28, ry + rh - 1, w - 56 - 14, 1, TK_SLATE);
         float tx = x + 28, right = x + w - 28 - 14;
-        if (r.art) {
+        if (r.wordmark || r.wm_text) {
+            float bh = rh - 28;
+            if (r.wordmark) {
+                float lw = ULIST_WM_W, lh = lw / r.wordmark->aspect;
+                if (lh > bh) { lh = bh; lw = lh * r.wordmark->aspect; }
+                system_wordmark(r.wordmark, tx, ry + (rh - lh) / 2, lw, lh);
+            } else ugfx_text_fit(UI_FONT_META_BOLD, tx, vc(UI_FONT_META_BOLD, ry, rh), MUTED, r.wm_text, ULIST_WM_W);
+            tx += ULIST_WM_W + TK_SPACE_4;
+        } else if (r.art) {
             float s = rh - 20;
             ugfx_image(r.art, tx, ry + 10, s, s, TK_WHITE);
             tx += s + TK_SPACE_3;
@@ -136,7 +151,7 @@ static void ulist_one(ulist_t *L, int i, float x, float y, float w, float h, flo
             ugfx_text_fit(UI_FONT_META, tx, ty + ugfx_line(UI_FONT_ROW), MUTED, r.sub, mw);
         } else ugfx_text_fit(UI_FONT_ROW, tx, vc(UI_FONT_ROW, ry, rh), r.tcol ? r.tcol : INK, r.title ? r.title : "", mw);
     }
-    fx_end();
+    if (active) fx_end();
     if (f == 2) *chosen = i;
 }
 
@@ -178,16 +193,38 @@ static int ulist(ulist_t *L, float x, float y, float w, float h, unsigned presse
     float total = L->count * rh + L->nhdr * ULIST_HDR_H + 2 * ULIST_PAD, max = fmaxf(0, total - h);
     int page = (int)(h / rh) - 1, infocus = ulist_focused(L);
     if (page < 1) page = 1;
-    if (infocus && dlg == DLG_NONE) {
-        int cur = focus - L->id0, to = cur;
-        if (L->had_focus) {              // the keys the list handles itself, from where the focus was
+    if (infocus) L->cur = focus - L->id0;
+    if (L->cur >= L->count) L->cur = L->count - 1;
+    int entered = infocus && ulist_down_target == focus && (pressed & UIK_DOWN);
+    if (entered) {
+        // Crossing from above lands at the top even after a previous visit.
+        // Confirm on the outline still resumes the remembered row.
+        focus = L->id0;
+        L->cur = 0;
+        L->scroll = L->scroll_t = 0;
+    }
+    if (infocus && (entered || act == focus) && ulist_active != L) {
+        ulist_active = L;
+        act = 0;                         // the same press cannot choose a row
+        L->streak = L->last_dir = 0;
+    }
+    if (!infocus && ulist_active == L) ulist_active = 0;
+    int active = ulist_active == L;
+    if (active) ulist_seen = 1;
+    else {
+        focusable(L->id0 + L->cur, x, y, w, h, TK_RADIUS_LG, 1);
+        fx_end();
+    }
+    if (active) {
+        int cur = L->cur, to = cur;
+        if (L->had_focus && !entered) {
             int dir = (pressed & UIK_DOWN) ? 1 : (pressed & UIK_UP) ? -1 : 0;
             if (dir && dir == L->last_dir && now_ms - L->last_dir_ms < 200) L->streak++;
             else if (dir) L->streak = 0;
             if (dir) { L->last_dir = dir; L->last_dir_ms = now_ms; }
-            if (dir && cur != L->cur) {  // (the navigation moved one row) held: more rows a step
+            if (dir) {
                 int extra = L->streak > 36 ? 7 : L->streak > 20 ? 3 : L->streak > 8 ? 1 : 0;
-                to = cur + dir * extra;
+                to = cur + dir * (1 + extra);
             }
             if (pressed & UIK_PAGE_DOWN) to = L->cur + page;
             if (pressed & UIK_PAGE_UP) to = L->cur - page;
@@ -206,7 +243,7 @@ static int ulist(ulist_t *L, float x, float y, float w, float h, unsigned presse
         }
         if (alt && (pressed & UIK_ALT)) *alt = cur;
     }
-    L->had_focus = infocus;
+    L->had_focus = active;
     L->scroll_t = fminf(fmaxf(L->scroll_t, 0), max);
     // a long jump does not scroll through everything in between: at most two viewports of travel
     if (L->scroll < L->scroll_t - 2 * h) L->scroll = L->scroll_t - 2 * h;
@@ -218,7 +255,7 @@ static int ulist(ulist_t *L, float x, float y, float w, float h, unsigned presse
     if (a < 0) a = 0;
     if (b > L->count - 1) b = L->count - 1;
     for (int i = a; i <= b; i++) ulist_one(L, i, x, y, w, h, rh, &chosen);
-    if (infocus)                         // the focused row and its neighbours are always items (a jump, the navigation)
+    if (active)                          // the focused row and its neighbours are always items (a jump, the navigation)
         for (int i = L->cur - ULIST_MARGIN; i <= L->cur + ULIST_MARGIN; i++)
             if (i >= 0 && i < L->count && (i < a || i > b)) ulist_one(L, i, x, y, w, h, rh, &chosen);
     if (L->nhdr && L->header) {          // the section of the top row stays in sight

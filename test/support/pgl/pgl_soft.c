@@ -31,6 +31,9 @@ double pgl_soft_stat_px[PGL_SOFT_CATS][3], pgl_soft_stat_ms[PGL_SOFT_CATS][3];  
 double pgl_soft_last_px[PGL_SOFT_CATS][3], pgl_soft_last_ms[PGL_SOFT_CATS][3];     // the last finished frame
 int pgl_soft_stat_copies, pgl_soft_last_copies;
 double pgl_soft_stat_hidden_px, pgl_soft_stat_hidden_ms, pgl_soft_last_hidden_px, pgl_soft_last_hidden_ms;
+double pgl_soft_stat_hidden_cat[PGL_SOFT_CATS], pgl_soft_last_hidden_cat[PGL_SOFT_CATS];   // hidden shading by the category that drew it
+static unsigned char *pend_cat;
+double pgl_soft_hidden_grid[PGL_SOFT_CATS][18][8];
 static float *pend_ms; static unsigned short *pend_n;
 uint32_t *soft_color;            // RGBA8, byte 0 = R, row 0 = top
 static float *depth;
@@ -46,7 +49,7 @@ static struct rt bd_rt[PGL_FX_BACKDROPS][4], ly_rt[PGL_FX_LAYERS];
 static struct { struct pgl_state st; struct pgl_vtx *v; int n; } *dlog;
 static int dlog_n, dlog_cap, fx_armed, fx_log_on, fx_layer_open;
 static float clear_rgba[4];
-static struct { int x, y, w, h, reuse; } lay;
+static struct { int x, y, w, h, reuse, a, full; } lay;
 
 int pglb_init(int w, int h)
 {
@@ -74,16 +77,22 @@ void pglb_clear(unsigned mask, const float c[4], float d)
         if (mask & GL_DEPTH_BUFFER_BIT) depth[i] = d;
     }
 }
+// Host previews use ugfx_mock_texture. No kernel live surface exists here.
+int pglb_live_texture(struct pgl_tex *t, const struct pin_live_surface_api *api, unsigned radius, uint64_t *serial)
+{ (void)t; (void)api; (void)radius; (void)serial; return -1; }
 void pglb_tex_delete(struct pgl_tex *t) { (void)t; }
 void pglb_tex_update(struct pgl_tex *t, int level, int x, int y, int w, int h) { (void)t; (void)level; (void)x; (void)y; (void)w; (void)h; }
 void pgl_soft_present(const uint32_t *rgba, int w, int h) __attribute__((weak));
+void pin_yield(void) {}  // host preview has no console watchdog
 void pglb_end_frame(void)
 {
+    pglb_presented = 1;
     memcpy(pgl_soft_last_px, pgl_soft_stat_px, sizeof pgl_soft_last_px); memcpy(pgl_soft_last_ms, pgl_soft_stat_ms, sizeof pgl_soft_last_ms);
     memset(pgl_soft_stat_px, 0, sizeof pgl_soft_last_px); memset(pgl_soft_stat_ms, 0, sizeof pgl_soft_last_ms);
     pgl_soft_last_copies = pgl_soft_stat_copies; pgl_soft_stat_copies = 0;
     pgl_soft_last_hidden_px = pgl_soft_stat_hidden_px; pgl_soft_last_hidden_ms = pgl_soft_stat_hidden_ms;
     pgl_soft_stat_hidden_px = pgl_soft_stat_hidden_ms = 0;
+    memcpy(pgl_soft_last_hidden_cat, pgl_soft_stat_hidden_cat, sizeof pgl_soft_last_hidden_cat); memset(pgl_soft_stat_hidden_cat, 0, sizeof pgl_soft_stat_hidden_cat);
     if (pend_ms) { memset(pend_ms, 0, (size_t)W * H * sizeof *pend_ms); memset(pend_n, 0, (size_t)W * H * sizeof *pend_n); }
     if (pgl_soft_present) pgl_soft_present(soft_color, W, H);
 }
@@ -168,11 +177,13 @@ static inline float stat_rate(const struct pgl_state *st)
 }
 static inline void stat_cover(const struct pgl_state *st, int idx, float alpha)
 {
-    if (!pend_ms) { pend_ms = calloc((size_t)main_tg.w * main_tg.h, sizeof *pend_ms); pend_n = calloc((size_t)main_tg.w * main_tg.h, sizeof *pend_n); }
+    if (!pend_ms) { pend_ms = calloc((size_t)main_tg.w * main_tg.h, sizeof *pend_ms); pend_n = calloc((size_t)main_tg.w * main_tg.h, sizeof *pend_n); pend_cat = calloc((size_t)main_tg.w * main_tg.h, 1); }
     float c = stat_rate(st) * 1e-6f;
     if (!st->fx && (!st->blend || alpha >= 0.999f)) {
         pgl_soft_stat_hidden_px += pend_n[idx]; pgl_soft_stat_hidden_ms += pend_ms[idx];
-        pend_n[idx] = 1; pend_ms[idx] = c;
+        pgl_soft_stat_hidden_cat[pend_cat[idx]] += pend_ms[idx];
+        if (pend_n[idx]) { int yb = idx / main_tg.w / 60, xb = idx % main_tg.w / 240; if (yb < 18 && xb < 8) pgl_soft_hidden_grid[pend_cat[idx]][yb][xb] += pend_n[idx]; }
+        pend_n[idx] = 1; pend_ms[idx] = c; pend_cat[idx] = (unsigned char)pgl_soft_stat_cat;
     } else { pend_n[idx]++; pend_ms[idx] += c; }
 }
 static inline void stat_px(const struct target *tg, const struct pgl_state *st, int y, int n)
@@ -180,7 +191,8 @@ static inline void stat_px(const struct target *tg, const struct pgl_state *st, 
     float rate = st->fx == PGL_FX_PORTAL ? 7.17f : st->fx == PGL_FX_GLASS ? 1.70f : st->fx == PGL_FX_BLUR_DOWN ? 3.68f :
                  st->fx == PGL_FX_BLUR_UP ? 6.16f : st->variant == PGL_V_COLOR || !st->tex ? 0.65f : 1.16f;
     int cat = pgl_soft_stat_cat, zone = 0;
-    if (tg->color != main_tg.color) cat = st->layer ? PGL_SOFT_CAT_RING : PGL_SOFT_CAT_COPY;   // off-screen: a layer or a copy
+    if (tg->color != main_tg.color)                   // off-screen: a (half-size: the ring's) layer, or a copy / full layer
+        cat = st->layer && tg->w < main_tg.w ? PGL_SOFT_CAT_RING : PGL_SOFT_CAT_COPY;
     else if (cat != PGL_SOFT_CAT_HERO && cat != PGL_SOFT_CAT_TILE) zone = y < 120 ? 1 : y >= main_tg.h - 90 ? 2 : 0;
     pgl_soft_stat_px[cat][zone] += n;
     pgl_soft_stat_ms[cat][zone] += n * rate * 1e-6;
@@ -321,12 +333,16 @@ static void rt_clear(struct rt *r, const float c[4])
 }
 
 // Draws [a, b) of the log again into `dst`, which shows the frame rectangle (x, y, w, h).
-static void replay(struct rt *dst, int a, int b, int layer, int x, int y, int w, int h, const float clear[4])
+static void replay_incl(struct rt *dst, int a, int b, int layer, int incl, int x, int y, int w, int h, const float clear[4])
 {
     struct target tg = { dst->pt.data[0], 0, dst->w, dst->h, (float)x, (float)y, (float)dst->w / (float)w, (float)dst->h / (float)h };
     rt_clear(dst, clear);
     for (int i = a; i < b && i < dlog_n; i++)
-        if (dlog[i].st.layer == layer) draw_to(&tg, &dlog[i].st, dlog[i].v, dlog[i].n);
+        if (dlog[i].st.layer == layer || (incl && dlog[i].st.layer == incl)) draw_to(&tg, &dlog[i].st, dlog[i].v, dlog[i].n);
+}
+static void replay(struct rt *dst, int a, int b, int layer, int x, int y, int w, int h, const float clear[4])
+{
+    replay_incl(dst, a, b, layer, 0, x, y, w, h, clear);
 }
 
 // One blur step: `dst` filled from `src` (the quad over the whole target that the GPU draws).
@@ -349,42 +365,58 @@ int  pglb_fx_supported(void) { return 1; }
 void pglb_fx_arm(void) { fx_armed = 1; }        // as on the GPU: off-screen passes start with the next frame
 int  pglb_fx_fault(void) { return 0; }
 
-struct pgl_tex *pglb_fx_backdrop(int slot, int x, int y, int w, int h, int reuse)
+struct pgl_tex *pglb_fx_backdrop(int slot, int x, int y, int w, int h, int reuse, int fine, float spread)
 {
-    if (!fx_log_on || fx_layer_open) return 0;
+    if (!fx_log_on || (fx_layer_open && !lay.full)) return 0;   // (inside a full layer: its draws count as the frame's)
     struct rt *r = bd_rt[slot];
     int w0 = half_up(half_up(w)), h0 = half_up(half_up(h));
     int w1 = half_up(w0), h1 = half_up(h0);
     if (!rt_ensure(&r[0], w0, h0) || !rt_ensure(&r[1], w1, h1) ||
-        !rt_ensure(&r[2], half_up(w1), half_up(h1)) || !rt_ensure(&r[3], w1, h1)) return 0;
+        (!fine && !rt_ensure(&r[2], half_up(w1), half_up(h1))) || !rt_ensure(&r[3], w1, h1)) return 0;
     if (!(reuse && r[3].valid)) {
         pgl_soft_stat_copies++;
-        replay(&r[0], 0, dlog_n, 0, x, y, w, h, clear_rgba);
-        blur(&r[0], &r[1], 0, 1.0f / r[0].w, 1.0f / r[0].h);
-        blur(&r[1], &r[2], 0, 1.0f / r[1].w, 1.0f / r[1].h);
-        blur(&r[2], &r[3], 1, 0.5f / r[2].w, 0.5f / r[2].h);
+        replay_incl(&r[0], 0, dlog_n, 0, fx_layer_open, x, y, w, h, clear_rgba);
+        float a = fine ? 0.5f + spread : spread;
+        blur(&r[0], &r[1], 0, a / r[0].w, a / r[0].h);
+        if (fine) blur(&r[1], &r[3], 0, spread / r[1].w, spread / r[1].h);
+        else {
+            blur(&r[1], &r[2], 0, spread / r[1].w, spread / r[1].h);
+            blur(&r[2], &r[3], 1, 0.5f * spread / r[2].w, 0.5f * spread / r[2].h);
+        }
         r[3].valid = 1;
     }
     return &r[3].pt;
 }
 
-int pglb_fx_layer_begin(int slot, int x, int y, int w, int h, int reuse)
+int pglb_fx_layer_begin(int slot, int x, int y, int w, int h, int reuse, int full)
 {
     if (!fx_log_on || fx_layer_open) return 0;
     struct rt *r = &ly_rt[slot];
-    if (!rt_ensure(r, half_up(w), half_up(h))) return 0;
-    lay.x = x; lay.y = y; lay.w = w; lay.h = h; lay.reuse = reuse && r->valid;
-    if (!lay.reuse) { static const float zero[4]; rt_clear(r, zero); }
+    if (!rt_ensure(r, full ? w : half_up(w), full ? h : half_up(h))) return 0;
+    lay.x = x; lay.y = y; lay.w = w; lay.h = h; lay.reuse = reuse && r->valid; lay.a = dlog_n; lay.full = full;
     fx_layer_open = slot + 1;
     return 1;
 }
 
-struct pgl_tex *pglb_fx_layer_end(int slot)
+// The layer is drawn at its end from the log (as on the GPU): by then pgl knows
+// whether what it held is still right (keep).
+struct pgl_tex *pglb_fx_layer_end(int slot, int keep)
 {
     if (fx_layer_open != slot + 1) return 0;
     fx_layer_open = 0;
-    ly_rt[slot].valid = 1;
-    return &ly_rt[slot].pt;
+    struct rt *r = &ly_rt[slot];
+    if (!(lay.reuse || (keep && r->valid))) {
+        static const float zero[4];
+        replay(r, lay.a, dlog_n, slot + 1, lay.x, lay.y, lay.w, lay.h, zero);
+    }
+    r->valid = 1;
+    return &r->pt;
+}
+
+void pglb_fx_layer_free(int slot)
+{
+    if (fx_layer_open == slot + 1) return;
+    rt_free(&ly_rt[slot]);
 }
 
 void pglb_draw(const struct pgl_state *st, struct pgl_vtx *v, int n)
@@ -398,12 +430,12 @@ void pglb_draw(const struct pgl_state *st, struct pgl_vtx *v, int n)
         }
         if (dlog_n < dlog_cap) { dlog[dlog_n].st = *st; dlog[dlog_n].v = v; dlog[dlog_n].n = n; dlog_n++; }
     }
-    if (st->layer) {                                             // to the open layer, not the frame
-        struct rt *r = &ly_rt[st->layer - 1];
-        if (fx_layer_open != st->layer || lay.reuse) return;
-        struct target tg = { r->pt.data[0], 0, r->w, r->h, (float)lay.x, (float)lay.y, (float)r->w / (float)lay.w, (float)r->h / (float)lay.h };
-        draw_to(&tg, st, v, n);
-        return;
-    }
+    if (st->layer) return;                                       // the open layer's: drawn at its end, from the log
+#ifdef PGL_FX_HAS_UNSEEN
+    if (st->unseen && fx_log_on && dlog_n && dlog[dlog_n - 1].v == v) return;   // for the backdrops only, as on the GPU
+#endif
     draw_to(&main_tg, st, v, n);
 }
+
+// the host preview draws at the full size
+int pglb_render_size(int w, int h) { (void)w; (void)h; return 0; }

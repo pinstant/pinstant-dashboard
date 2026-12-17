@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include "pgl_backend.h"
+void pin_yield(void);                       // pinstant/pin.h
 #include <pgl/pgl_fx.h>
 
 struct pgl_stats pgl_stats;
@@ -336,13 +337,43 @@ static int bytes_pp(GLenum format)
 
 static void flush_batch(void);
 
+// Every publication changes the content seen by cached blur and layer draws.
+struct pgl_tex *pgl_external_texture(unsigned id)
+{
+    if (!id || id >= FX_TEX_FIRST) return NULL;
+    struct pgl_tex *t = tex_get(id);
+    if (!t || (batch_n && batch_st.tex == t) || (!t->external && (t->levels || t->be))) return NULL;
+    tex_gen++;
+    return t;
+}
+
+int pgl_live_texture(unsigned id, const struct pin_live_surface_api *api,
+                     unsigned w, unsigned h, unsigned radius, uint64_t *serial)
+{
+    if (!api || !serial || !id || id>=FX_TEX_FIRST || w<32 || h<8 || w>960 || h>540 ||
+        radius>w/2 || radius>h/2) return -1;
+    struct pgl_tex *t = tex_get(id);
+    if (!t || t->external || t->data[0] || t->levels>1 || (batch_n && batch_st.tex == t)) return -1;
+    if (!t->be) {
+        t->w[0]=w; t->h[0]=h; t->levels=1;
+        t->min_filter=t->mag_filter=GL_LINEAR;
+        t->wrap_s=t->wrap_t=GL_CLAMP_TO_EDGE;
+        // Allocate the texture without a shadow buffer or initial upload.
+        pglb_tex_update(t,0,0,0,w,h);
+    }
+    if (!t->be || t->w[0]!=(int)w || t->h[0]!=(int)h) return -1;
+    int rc = pglb_live_texture(t,api,radius,serial);
+    if (!rc) tex_gen++;
+    return rc;
+}
+
 void glTexImage2D(GLenum target, GLint level, GLint ifmt, GLsizei w, GLsizei h,
                   GLint border, GLenum format, GLenum type, const GLvoid *pixels)
 {
     tex_gen++;
     (void)target; (void)ifmt; (void)border; (void)type;
     struct pgl_tex *t = tex_get(bound_tex);
-    if (!t || level < 0 || level >= PGL_MAX_LEVELS || w <= 0 || h <= 0) return;
+    if (!t || t->external || level < 0 || level >= PGL_MAX_LEVELS || w <= 0 || h <= 0) return;
     if (batch_n && batch_st.tex == t) flush_batch();
     if (t->w[level] != w || t->h[level] != h || !t->data[level]) {
         free(t->data[level]);
@@ -404,6 +435,7 @@ void glTexParameteri(GLenum target, GLenum p, GLint v) { glTexParameterf(target,
 #define FX_PARAM_BLOCKS 256                 // pgl_fx_begin calls per frame
 static struct {
     int prog, layer;                        // current program; 1 + slot of the open layer
+    int unseen;                             // pgl_fx_unseen
     unsigned tex2;
     const float *params;
     int off, level, armed;                  // pgl_fx_enable(0); PGL_FX_*; back-end told
@@ -414,6 +446,11 @@ static struct {
     uint64_t hash;                          // the draws so far
     uint64_t bd_key[PGL_FX_BACKDROPS];
     unsigned char bd_keyed[PGL_FX_BACKDROPS];
+    // PGL_FX_IF_SAME for layers: the open layer's own hash (the frame's is kept aside)
+    int ly_ifsame, ly_reuse;
+    uint64_t ly_saved, ly_rect;
+    uint64_t ly_key[PGL_FX_LAYERS];
+    unsigned char ly_keyed[PGL_FX_LAYERS];
 } fx;
 static const unsigned char fx_nparams[PGL_FX_PROGRAMS];
 static inline size_t fx_nparams_of(int prog) { return fx_nparams[prog]; }
@@ -490,24 +527,36 @@ int pgl_fx_begin(int program, const float *params, int count)
     return 1;
 }
 void pgl_fx_end(void) { fx.prog = 0; fx.params = 0; fx.tex2 = 0; }
+void pgl_fx_layer_free(int slot)
+{
+    if (slot < 0 || slot >= PGL_FX_LAYERS || fx.layer == slot + 1) return;
+    fx.ly_keyed[slot] = 0;
+    pglb_fx_layer_free(slot);
+}
+void pgl_fx_unseen(int on) { if (fx.unseen != !!on) flush_batch(); fx.unseen = !!on; }
 void pgl_fx_tex2(unsigned texture) { fx.tex2 = texture; }
 
+float pgl_fx_blur_spread = 1.0f;        // pgl_fx.h
 unsigned pgl_fx_backdrop(int slot, int x, int y, int w, int h, unsigned flags)
 {
     if (slot < 0 || slot >= PGL_FX_BACKDROPS || w <= 0 || h <= 0 || !fx_ready()) return 0;
     open_frame();
     flush_batch();
     int reuse = fx_reuse(flags, slot);
+    int fine = (flags & PGL_FX_FINE_BLUR) != 0;
+    float spread = pgl_fx_blur_spread;
+    if (fine ? !(spread >= 0 && spread <= 1) : !(spread > 0 && spread <= 2)) spread = 1;
     if (flags & PGL_FX_IF_SAME) {
         // The same draws, textures and clear colour as when this slot's copy was made: keep it.
         uint64_t key = fx_mix(fx_mix(fx.hash, tex_gen), (uint64_t)(uint32_t)x | (uint64_t)(uint32_t)y << 32);
         key = fx_mix(key, (uint64_t)(uint32_t)w | (uint64_t)(uint32_t)h << 32);
         key = fx_mix_bytes(key, gs.clear_color, sizeof gs.clear_color);
+        key = fx_mix_bytes(fx_mix(key, fine), &spread, sizeof spread);
         fx.track = 1;
         if (fx.tracked && fx.bd_keyed[slot] && fx.bd_key[slot] == key) reuse = 1;
         else if (!reuse) { fx.bd_key[slot] = key; fx.bd_keyed[slot] = (unsigned char)fx.tracked; }
     } else if (!reuse) fx.bd_keyed[slot] = 0;
-    struct pgl_tex *t = pglb_fx_backdrop(slot, x, y, w, h, reuse);
+    struct pgl_tex *t = pglb_fx_backdrop(slot, x, y, w, h, reuse, fine, spread);
     if (!t) { fx.bd_keyed[slot] = 0; return 0; }
     texs[FX_TEX_FIRST + slot] = t;
     return (unsigned)(FX_TEX_FIRST + slot);
@@ -517,8 +566,17 @@ int pgl_fx_layer_begin(int slot, int x, int y, int w, int h, unsigned flags)
     if (slot < 0 || slot >= PGL_FX_LAYERS || w <= 0 || h <= 0 || fx.layer || !fx_ready()) return 0;
     open_frame();
     flush_batch();
-    if (!pglb_fx_layer_begin(slot, x, y, w, h, fx_reuse(flags, slot + 1))) return 0;
+    int full = (flags & PGL_FX_LAYER_FULL) != 0, reuse = fx_reuse(flags, slot + 1);
+    if (!pglb_fx_layer_begin(slot, x, y, w, h, reuse, full)) return 0;
     fx.layer = slot + 1;
+    fx.ly_ifsame = (flags & PGL_FX_IF_SAME) != 0;
+    fx.ly_reuse = reuse;
+    if (fx.ly_ifsame) {                      // hash the layer's own draws; the frame's hash takes the result
+        fx.track = 1;
+        fx.ly_saved = fx.hash;
+        fx.hash = 0x13198A2E03707344ull;
+        fx.ly_rect = fx_mix(fx_mix((uint64_t)(uint32_t)x | (uint64_t)(uint32_t)y << 32, (uint64_t)(uint32_t)w | (uint64_t)(uint32_t)h << 32), (uint64_t)full);
+    } else if (!reuse) fx.ly_keyed[slot] = 0;
     return 1;
 }
 unsigned pgl_fx_layer_end(void)
@@ -527,8 +585,16 @@ unsigned pgl_fx_layer_end(void)
     int slot = fx.layer - 1;
     flush_batch();
     fx.layer = 0;
-    struct pgl_tex *t = pglb_fx_layer_end(slot);
-    if (!t) return 0;
+    int keep = 0;
+    if (fx.ly_ifsame) {
+        uint64_t key = fx_mix(fx_mix(fx.hash, tex_gen), fx.ly_rect);
+        if (fx.tracked && fx.ly_keyed[slot] && fx.ly_key[slot] == key) keep = 1;
+        else if (!fx.ly_reuse) { fx.ly_key[slot] = key; fx.ly_keyed[slot] = (unsigned char)fx.tracked; }
+        fx.hash = fx_mix(fx.ly_saved, key);
+        fx.ly_ifsame = 0;
+    }
+    struct pgl_tex *t = pglb_fx_layer_end(slot, keep);
+    if (!t) { fx.ly_keyed[slot] = 0; return 0; }
     texs[FX_TEX_FIRST + PGL_FX_BACKDROPS + slot] = t;
     return (unsigned)(FX_TEX_FIRST + PGL_FX_BACKDROPS + slot);
 }
@@ -553,6 +619,7 @@ static void make_state(struct pgl_state *st)
     st->depth_f = gs.depth_f;
     st->vp_x = gs.vp[0]; st->vp_y = gs.vp[1]; st->vp_w = gs.vp[2]; st->vp_h = gs.vp[3];
     if (fx.layer) st->layer = (uint8_t)fx.layer;
+    st->unseen = (uint8_t)fx.unseen;
     if (fx.prog && t) {                     // every program reads a texture
         struct pgl_tex *t2 = fx.tex2 < MAX_TEX ? texs[fx.tex2] : 0;
         if (t2 && t2->levels == 0) t2 = 0;
@@ -724,15 +791,19 @@ void glClear(GLbitfield mask)
 void glFlush(void) { }
 void glFinish(void) { flush_batch(); pglb_finish(); }
 
+int pglb_presented;
+
 void pgl_swap(void)
 {
     open_frame();
     flush_batch();
+    pglb_presented = 0;
     pglb_end_frame();
+    if (!pglb_presented) pin_yield();       // skipped / dropped frame: keep the heartbeat anyway
     frame_open = 0;
     pgl_stats.frames++;
     fx.used = 0;                            // parameter blocks and effect textures were for that frame
-    fx.prog = fx.layer = 0;
+    fx.prog = fx.layer = fx.unseen = 0;
     fx.params = 0;
     for (unsigned i = FX_TEX_FIRST; i < MAX_TEX; i++) texs[i] = 0;
 }
@@ -753,6 +824,7 @@ void pgl_shutdown(void)
     batch_first = 0;
 }
 
+int pgl_render_size(int w, int h) { return pglb_render_size(w, h); }
 int pgl_width(void) { return fb_w; }
 int pgl_height(void) { return fb_h; }
 

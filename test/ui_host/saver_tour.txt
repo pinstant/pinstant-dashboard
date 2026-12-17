@@ -13,6 +13,10 @@ N:saver_nav
 F:1600
 K:RIGHT
 W:300
+F:1601
+K:RIGHT
+W:300
+D:saver_music
 F:1611
 K:OK
 W:400

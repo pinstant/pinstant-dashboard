@@ -26,6 +26,7 @@ struct pgl_tex {
     int min_filter, mag_filter;     // GL enums
     int wrap_s, wrap_t;
     void *be;                       // back-end private
+    int external;                    // borrowed image, no CPU uploads
 };
 
 // Shader variants (fixed set, precompiled for the GPU)
@@ -44,12 +45,14 @@ struct pgl_state {
     // pgl/pgl_fx.h (all zero for ordinary draws)
     uint8_t fx;                     // PGL_FX_* program, 0 = the fixed variants
     uint8_t layer;                  // 1 + slot: this draw goes to an off-screen layer
+    uint8_t unseen;                 // for backdrops only, not the frame (pgl_fx_unseen), when draws are kept
     const float *fx_params;         // the program's parameters (valid for this frame)
     struct pgl_tex *tex2;           // second texture of the program
 };
 
 // --- back-end entry points ---
 int  pglb_init(int width, int height);          // render target size; 0 = ok
+int  pglb_render_size(int w, int h);            // draw the frame into w x h of it from the next frame on (0, 0 = all); 0 = ok
 void pglb_begin_frame(void);
 // Space for n more vertices in this frame's vertex memory. Returns NULL if
 // the frame is full (the draw is dropped).
@@ -61,8 +64,16 @@ void pglb_draw(const struct pgl_state *st, struct pgl_vtx *first, int count);
 // viewport (the clear covers the whole target, GL clears ignore viewport).
 void pglb_clear(unsigned mask, const float rgba[4], float depth);
 void pglb_tex_update(struct pgl_tex *t, int level, int x, int y, int w, int h);
+struct pin_live_surface_api;
+int pglb_live_texture(struct pgl_tex *, const struct pin_live_surface_api *, unsigned radius, uint64_t *serial);
+struct pgl_tex *pgl_external_texture(unsigned id);
+int pglb_import_rgba(struct pgl_tex *, uint32_t base, uint64_t bytes, unsigned w, unsigned h, int nearest);
 void pglb_tex_delete(struct pgl_tex *t);         // texture object is going away
 void pglb_end_frame(void);                      // finish + present
+// Set to 1 by a back end when pglb_end_frame() presented a frame. pgl_swap()
+// clears it first, and calls pin_yield() itself when a frame was skipped or
+// dropped, so a pgl program always keeps its heartbeat (the watcher).
+extern int pglb_presented;
 void pglb_finish(void);                         // wait for the GPU
 void pglb_shutdown(void);                       // free every back-end resource (re-init with pglb_init)
 
@@ -71,10 +82,13 @@ int  pglb_fx_supported(void);                   // has the programs and off-scre
 void pglb_fx_arm(void);                         // effects will be used: keep what later passes need
 int  pglb_fx_fault(void);                       // 0, or PGL_FX_FAULT / PGL_FX_NOMEM (sticky until init)
 // Blurred copy of the draws so far inside (x, y, w, h); a back-end-owned texture or NULL.
-struct pgl_tex *pglb_fx_backdrop(int slot, int x, int y, int w, int h, int reuse);
+struct pgl_tex *pglb_fx_backdrop(int slot, int x, int y, int w, int h, int reuse, int fine, float spread);
 // Draws with st->layer == slot + 1 between these go to the layer, not the frame.
-int  pglb_fx_layer_begin(int slot, int x, int y, int w, int h, int reuse);
-struct pgl_tex *pglb_fx_layer_end(int slot);
+// full: at the frame's resolution (else half). keep (at the end): last frame's
+// content is still right (PGL_FX_IF_SAME), keep it when there is one.
+int  pglb_fx_layer_begin(int slot, int x, int y, int w, int h, int reuse, int full);
+struct pgl_tex *pglb_fx_layer_end(int slot, int keep);
+void pglb_fx_layer_free(int slot);
 
 // front-end helpers for back-ends / the platform layer
 void pgl_init(int width, int height);

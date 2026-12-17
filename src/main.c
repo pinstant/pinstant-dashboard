@@ -22,12 +22,17 @@
 #include <pinstant/pin.h>
 #include <pinstant/pin_debug_nav.h>
 #include <pinstant/pin_pointer.h>
+#include <pinstant/pin_live_surface.h>
 #include <pinstant/pin_live_view.h>          // stills of suspended games + the frozen game's picture (PLV1)
 #include <pgl/pgl.h>
+#include "shader_bg.h"
 #include <pinstant/pin_shell_cloud.h>        // cloud suspends (proposed, agent A)
 #include <pinstant/pin_http.h>              // https:// stores (libpinhttp)
 #include "ui.h"
+#include "pindash.h"
 #include "ui_shell_contract.h"
+#include "ui/pin_hints.h"                // HNT1: the controller used last (OS 7)
+#include "pin_osk.h"                     // OSK1: the OS on-screen keyboard (a copy of the kernel's)
 
 // ---- Settings > Storage: the kernel's rc7 storage calls (apps.manage) for
 // ui_storage. A call the kernel doesn't have yet (older kernel, or a
@@ -112,6 +117,29 @@ static int susp_list(ui_susp_t *o, int max)
     }
     return k;
 }
+#ifdef PIN_SHELL_HAS_SUSPEND_LIST_REQ
+// The same, on a worker (PIN_REQ_SUSPEND_LIST, kernel 7.1.1+): no card walk in a frame.
+static int susp_list_worker(ui_susp_t *o, int max)
+{
+    struct pin_suspend_entry e[16];
+    memset(e, 0, sizeof e);
+    int n = pin_shell_suspend_list(e, 16), k = 0;
+    if (n == PIN_E_NOSYS) return UI_E_NOWORKER;
+    if (n < 0) return n;
+    for (int i = 0; i < n && i < 16 && k < max; i++) {
+        if (!e[i].valid) continue;
+        memset(&o[k], 0, sizeof o[k]);
+        memcpy(o[k].id, e[i].id, sizeof o[k].id - 1);
+        o[k].in_ram = e[i].in_ram != 0;
+        o[k].bytes = e[i].bytes;
+        o[k].created_us = e[i].created_unix_us;
+        o[k].saves_changed = (e[i]._reserved[0] & 1) != 0;
+        o[k].has_still = (e[i]._reserved[0] & PIN_SUSPEND_F_STILL) != 0;
+        k++;
+    }
+    return k;
+}
+#endif
 static int susp_resume_id(const char *id) { pin_shell_auto_games_pause(); int r=__pin_abi->app_resume_id(id); pin_shell_auto_games_resume(); return r; }   // no return on success
 static int susp_to_card(void)
 {
@@ -182,8 +210,16 @@ static void cloud_cancel(void) { pin_shell_cloud_cancel(); }
 static const char *cloud_name(void) { return pin_shell_cloud_name(); }
 static int cloud_set_name(const char *nm) { return pin_shell_cloud_set_name(nm); }
 static void cloud_auto(int on) { pin_shell_cloud_auto(on); }
+#ifdef PIN_SHELL_HAS_CLOUD_LAZY
+static int cloud_rescan(void) { return pin_shell_cloud_rescan(); }
+static unsigned cloud_scan_gen(void) { return pin_shell_cloud_scan_generation(); }
+#else
+#define cloud_rescan 0
+#define cloud_scan_gen 0
+#endif
 static const ui_cloud_t cloud_calls = { cloud_conflicts, cloud_resolve, cloud_info, cloud_refresh, cloud_list,
-                                        cloud_download, cloud_remove, cloud_cancel, cloud_name, cloud_set_name, cloud_auto };
+                                        cloud_download, cloud_remove, cloud_cancel, cloud_name, cloud_set_name, cloud_auto,
+                                        cloud_rescan, cloud_scan_gen };
 #endif
 // The kernel's launch check (web "Play on" reports "launched" only when the
 // launch will go ahead). Kernels without it ignore flags, so it is used only
@@ -191,6 +227,7 @@ static const ui_cloud_t cloud_calls = { cloud_conflicts, cloud_resolve, cloud_in
 #ifndef PIN_LAUNCH_F_CHECK
 #define PIN_LAUNCH_F_CHECK 2u
 #endif
+static int duo_ready(void) { return pin_player_connected(2); }
 static int launch_check(const char *id) { return __pin_abi->app_launch(id, "", PIN_LAUNCH_F_CHECK); }
 // Settings > Theme pictures: system/config/backgrounds/*.jpg|png (sent from a
 // phone, PLATFORM_PLAN 7c), decoded by libpinshell (pin_shell.h 0.8).
@@ -210,10 +247,45 @@ static int bg_list(char (*names)[48], int max)
     pin_save_list("backgrounds", bg_entry, &c);
     return c.n;
 }
+// An installed game's install / update time: the write time of its
+// manifest (an install or update writes it; the kernel has no way to set a
+// file's time, so it is when it landed on the card).
+static long long app_time(const char *id)
+{
+    char p[160];
+    struct pin_stat st;
+    snprintf(p, sizeof p, "pinstant/games/%s/manifest.json", id);
+    if (pin_abi()->fs_stat(PIN_ROOT_CARD, p, &st) < 0 || !st.mtime_us) return 0;
+    return (long long)(st.mtime_us / 1000000);
+}
+// Microapp tabs: the installed app's manifest says whether it has a tab of
+// its own (ui.h ui_app_tab; read again only when the apps change, ui.c).
+static int app_tab(const char *id, ui_app_tab_t *out)
+{
+    char p[160];
+    memset(out, 0, sizeof *out);
+    snprintf(p, sizeof p, "pinstant/games/%s/manifest.json", id);
+    int fd = pin_abi()->fs_open(PIN_ROOT_CARD, p, PIN_O_READ);
+    if (fd < 0) return -1;
+    static char j[16384];                   // manifests are a few KB (a description is at most 4000 bytes)
+    int64_t n = 0, r;
+    while (n < (int64_t)sizeof j - 1 && (r = pin_abi()->fs_read(fd, j + n, sizeof j - 1 - (uint64_t)n)) > 0) n += r;
+    pin_abi()->fs_close(fd);
+    if (n <= 0 || n >= (int64_t)sizeof j - 1) return n <= 0 ? -1 : 0;   // too big to be a manifest with a tab we understand
+    j[n] = 0;
+    return ui_app_tab_parse(j, (size_t)n, out);
+}
 static uint32_t *bg_load(const char *name, int *w, int *h)
 {
     char p[80];
     size_t n = 0;
+    if (!strcmp(name, UI_BG_BUILTIN)) {               // the dashboard's own (embedded) picture
+        size_t bn = 0;
+        const unsigned char *bd = ui_bg_builtin(&bn);
+        struct pin_image im = pin_shell_image_decode(bd, bn);
+        *w = im.w; *h = im.h;
+        return (uint32_t *)im.pixels;
+    }
     snprintf(p, sizeof p, "backgrounds/%s", name);
     void *d = pin_save_load(p, &n);
     if (!d) return 0;
@@ -294,15 +366,82 @@ static int up_poll(ui_upload_t *o)
     return 0;
 }
 static const ui_phone_upload_t up_calls = { up_start, up_poll, up_cancel };
-// Settings > Screen saver: preview = run it now (returns when it is woken,
+// Settings > Shaders: preview = run it now (returns when it is woken,
 // then PIN_EV_RESUMED); inhibit while a code or a job is on screen.
+// Settings > Performance: pin_sys_info with the OS 7.2 perf fields (kernel
+// docs/performance.md). The struct is size in/out: an older kernel fills the
+// first 144 bytes only, and then there is nothing to show.
+struct sysinfo_perf {
+    struct pin_sys_info_v1 {                   // the 144-byte layout
+        uint32_t size, abi_major, abi_minor, cpu_count;
+        uint64_t cpu_hz, ram_bytes;
+        char board[32], kernel_version[32], language[8];
+        uint32_t flags, _pad;
+        uint64_t _reserved[4];
+    } v1;
+    uint32_t arm_mhz, v3d_mhz;
+    int32_t  temp_mc;
+    uint32_t throttled, gov_mode, gov_state, arm_target_mhz, v3d_target_mhz;
+    uint32_t arm_min_mhz, arm_max_mhz, v3d_min_mhz, v3d_max_mhz, arm_ceiling_mhz, v3d_ceiling_mhz, over_voltage;
+    int32_t  cpu_pct, gpu_pct;
+    uint32_t perf_flags;
+};
+_Static_assert(sizeof(struct pin_sys_info_v1) == 144 && sizeof(struct sysinfo_perf) == 216, "pin_sys_info layout");
+static int perf_status(ui_perf_t *o)
+{
+    struct sysinfo_perf s;
+    memset(&s, 0, sizeof s);
+    s.v1.size = sizeof s;
+    if (__pin_abi->sys_info((struct pin_sys_info *)(void *)&s) != 0 || s.v1.size < sizeof s) { o->ok = 0; return -1; }
+    o->ok = s.arm_mhz != 0 || s.temp_mc != 0;
+    o->arm_mhz = s.arm_mhz; o->v3d_mhz = s.v3d_mhz; o->temp_mc = s.temp_mc; o->throttled = s.throttled;
+    o->mode = (int)s.gov_mode; o->state = (int)s.gov_state;
+    o->arm_target = s.arm_target_mhz; o->v3d_target = s.v3d_target_mhz;
+    o->arm_min = s.arm_min_mhz; o->arm_max = s.arm_max_mhz; o->v3d_min = s.v3d_min_mhz; o->v3d_max = s.v3d_max_mhz;
+    o->arm_ceil = s.arm_ceiling_mhz; o->v3d_ceil = s.v3d_ceiling_mhz; o->ov = s.over_voltage;
+    o->cpu_pct = s.cpu_pct; o->gpu_pct = s.gpu_pct; o->flags = s.perf_flags;
+    return 0;
+}
+static void sys_restart(void)
+{
+    pin_log("dashboard: restart (Settings > Performance)");
+    __pin_abi->sys_reboot(PIN_REBOOT_NORMAL);
+}
+
 static int saver_preview(const char *id)
 {
+#ifdef PIN_SHELL_HAS_WORK
+    pin_shell_work_stop();                   // the saver comes to the front: the worker session is its to take
+#endif
     int r = __pin_abi->screensaver_run(id);
     if (r < 0 && r != -9) pin_log("dashboard: screensaver_run(%s) = %d", id, r);
     return r == -9 || r >= 0 ? 0 : r;           // -9: woken by the player (the usual end)
 }
 static void saver_inhibit(int on) { __pin_abi->screensaver_inhibit(on ? 1u : 0u); }
+// Settings > Network: one network UI, the OS mini-dash's. Its Wi-Fi page
+// opens over us (we are paused; Back there brings us back, PIN_EV_RESUMED).
+static int open_net_settings(void)
+{
+    int r = __pin_abi->sys_open_page(PIN_SYSPAGE_WIFI);
+    if (r < 0) pin_log("dashboard: sys_open_page(Wi-Fi) = %d", r);
+    return r;
+}
+// The link for the read-only panel: net_info's rc6 Wi-Fi fields (a kernel
+// that fills only the rc5 64 bytes: not available).
+static int net_link(ui_net_link_t *o)
+{
+    struct pin_net_info n;
+    memset(&n, 0, sizeof n);
+    n.size = sizeof n;
+    if (__pin_abi->net_info(&n) < 0 || n.size < offsetof(struct pin_net_info, _pad2)) return -1;
+    memset(o, 0, sizeof *o);
+    o->wifi = n.iface == PIN_NET_IFACE_WIFI;
+    memcpy(o->ssid, n.ssid, sizeof o->ssid);
+    o->ssid[sizeof o->ssid - 1] = 0;
+    o->rssi_dbm = n.rssi_dbm;
+    o->channel = n.wifi_channel;
+    return 0;
+}
 static ui_storage_t st_calls;
 static void storage_setup(void)
 {
@@ -326,6 +465,9 @@ static void storage_setup(void)
     susp_list_ok = ABI_HAS(app_suspend_list) && __pin_abi->app_suspend_list(0, 0, 0) >= 0;   // NULL, 0: the count
     if (ABI_HAS(app_resume_id) && __pin_abi->app_resume_id(probe) != PIN_E_NOSYS) {   // rc9 kernels; older: pin_shell_resume only
         susp_calls.list = susp_list;
+#ifdef PIN_SHELL_HAS_SUSPEND_LIST_REQ
+        if (susp_list_ok && pin_shell_work_io()) susp_calls.list_worker = susp_list_worker;
+#endif
         susp_calls.resume_id = susp_resume_id;
         if (ABI_HAS(app_suspend_to_card)) susp_calls.to_card = susp_to_card;   // no probe: it would act on a game in RAM
         if (st_calls.clear_suspend) susp_calls.del = susp_del;               // probed above
@@ -336,10 +478,19 @@ static void storage_setup(void)
 #endif
     if (__pin_abi->app_launch(0, "", PIN_LAUNCH_F_CHECK) == 0) ui_launch_check = launch_check;
     ui_bg_list = bg_list;
+    ui_app_time = app_time;
+    ui_app_tab = app_tab;
+    ui_duo_launch = pin_shell_launch_duo;
+    ui_duo_ready = duo_ready;
     ui_bg_load = bg_load;
     ui_phone_upload = &up_calls;
     if (ABI_HAS(screensaver_run)) ui_saver_preview = saver_preview;
     if (ABI_HAS(screensaver_inhibit)) ui_saver_inhibit = saver_inhibit;
+    ui_perf_status = perf_status;
+    if (ABI_HAS(sys_reboot)) ui_sys_restart = sys_restart;
+
+    if (ABI_HAS(sys_open_page)) ui_open_net_settings = open_net_settings;
+    if (ABI_HAS(net_info)) ui_net_link = net_link;
     pin_log("dashboard: storage calls: device %d usage %d uninstall %d move %d saves %d suspend %d job %d",
             !!st_calls.device, !!st_calls.usage, !!st_calls.uninstall, !!st_calls.move, !!st_calls.clear_saves,
             !!st_calls.clear_suspend, !!st_calls.job);
@@ -401,7 +552,7 @@ static void keys_mask_held(void)
 
 static void read_kernel_keys(void)
 {
-    have_kstate = PIN_ABI_HAS(__pin_abi, input_keys) && __pin_abi->input_keys(kstate) == 0;
+    have_kstate = pin_input_keys_held(kstate) == 0;   // pin_input.h (OS 7.2: input through the SDK)
     // Log (once) when libpin's copy has drifted from the kernel's: proof of
     // dropped events on hardware.
     static int warned;
@@ -517,6 +668,71 @@ static void sync_last_device(void)
     int kind = 0, r = pin_input_last_device(&kind);
     if (r == PIN_INPUT_PAD) { pad_last = 1; pad_style = style_kind(kind); }
     else if (r == PIN_INPUT_KEYBOARD) pad_last = 0;
+}
+// OS 7's HNT1 side table (pin_hints.h): the kernel's record of the device
+// used last (mouse included) and that pad's family and button layout, the
+// one every program's hints follow. Older kernels don't serve it: then our
+// own tracking above counts, and no pad is taken as swapped.
+static const struct pin_hints_api *hnt;
+static int hnt_looked, pad_swap;
+static void hints_sync(void)
+{
+    if (!hnt_looked) {
+        hnt_looked = 1;
+        const struct pin_boot *b = pin_boot_info();
+        if (b && b->size >= offsetof(struct pin_boot, get_abi) + sizeof b->get_abi && b->get_abi) {
+            const struct pin_hints_api *a = (const struct pin_hints_api *)b->get_abi(PIN_HINTS_ABI, sizeof *a);
+            if (a && a->abi_major == PIN_HINTS_ABI && a->size >= sizeof *a && a->input_hint) hnt = a;
+        }
+    }
+    struct pin_input_hint h;
+    memset(&h, 0, sizeof h);
+    if (!hnt || hnt->input_hint(&h)) {             // older kernel: a Switch pad is on its default Nintendo layout
+        pad_swap = pad_style == UI_PAD_NINTENDO;   // (confirm is its right-hand A, as the kernel swaps it)
+        return;
+    }
+    pad_last = h.device == PIN_HINT_DEV_PAD;
+    if (h.pad_kind) { pad_style = h.family; pad_swap = (h.flags & PIN_HINT_F_SWAPPED) != 0; }   // UI_PAD_* = PIN_HINT_FAMILY_*
+}
+// The OS on-screen keyboard (OSK1): ui.c opens it when a text field is
+// activated with a pad. Older kernels don't serve it: ui.c's fields then
+// take a keyboard only, as before.
+static const struct pin_osk_api *osk;
+static int g_osk_open(int kind, const char *title, const char *text, int max_len)
+{
+    struct pin_osk_params p;
+    memset(&p, 0, sizeof p);
+    p.size = sizeof p;
+    p.kind = (uint32_t)kind;
+    p.flags = PIN_OSK_F_PREVIEW;         // the field may sit under the panel
+    p.max_len = (uint32_t)(max_len < 1 ? 1 : max_len > PIN_OSK_LEN_MAX ? PIN_OSK_LEN_MAX : max_len);
+    p.title = title;
+    p.text = text;
+    p.cursor = -1;
+    int r = osk->open(&p);
+    if (r) pin_log("dashboard: the on-screen keyboard didn't open (%d)", r);
+    return r;
+}
+static int g_osk_poll(int *type, char *text, int cap)
+{
+    static struct pin_osk_event e;
+    e.size = sizeof e;
+    if (osk->poll(&e) != 1) return 0;
+    *type = (int)e.type;
+    snprintf(text, (size_t)cap, "%s", e.text);
+    memset(e.text, 0, sizeof e.text);
+    return 1;
+}
+static void g_osk_close(void) { osk->close(); }
+static void osk_setup(const struct pin_boot *b)
+{
+    if (!b || b->size < offsetof(struct pin_boot, get_abi) + sizeof b->get_abi || !b->get_abi) return;
+    const struct pin_osk_api *a = (const struct pin_osk_api *)b->get_abi(PIN_OSK_ABI, sizeof *a);
+    if (!a || a->major != PIN_OSK_ABI || a->size < sizeof *a || !a->open || !a->poll || !a->close) return;
+    osk = a;
+    ui_osk_open = g_osk_open;
+    ui_osk_poll = g_osk_poll;
+    ui_osk_close = g_osk_close;
 }
 // The OS pointer (rc9 112..115): the console draws the glass pointer on its
 // own plane; we only read where it is. Pads hide it, keys don't (the
@@ -718,6 +934,9 @@ static unsigned held_actions(const unsigned char report[8])
         if (pad_btn(s, &st, PIN_PAD_BACK)) v |= UIK_TAB;
         if (pad_btn(s, &st, PIN_PAD_LB)) v |= UIK_TAB_PREV;          // bumpers: previous / next tab
         if (pad_btn(s, &st, PIN_PAD_RB)) v |= UIK_TAB_NEXT;
+        int ry = st.axis[PIN_PAD_AXIS_RY];                           // right stick: scroll a text box
+        if (ry < -16000) v |= UIK_SCROLL_UP;
+        if (ry > 16000) v |= UIK_SCROLL_DOWN;
         if (pad_btn(s, &st, PIN_PAD_LT)) v |= UIK_PAGE_UP;           // triggers (past 50 %): page up / down
         if (pad_btn(s, &st, PIN_PAD_RT)) v |= UIK_PAGE_DOWN;
         if ((v & (UIK_PAGE_UP | UIK_PAGE_DOWN)) == (UIK_PAGE_UP | UIK_PAGE_DOWN)) v &= ~(unsigned)(UIK_PAGE_UP | UIK_PAGE_DOWN);
@@ -746,29 +965,78 @@ static int live_still(const char *id, uint32_t *xrgb, int cap_px, ui_still_t *ou
     if (out) { out->w = (int)st.width; out->h = (int)st.height; out->created_us = (long long)st.created_unix_us; }
     return 0;
 }
+// OS 7 appends art_read to PLV1 (the screenshot kept as card art of a game
+// without any). An older SDK header lacks it: then it is read past the end of
+// the struct we know, when the kernel says its table is that long.
+#ifdef PIN_LIVE_VIEW_HAS_ART_READ
+struct plv1_art { struct pin_live_view_api base; };
+#define PLV1_ART_READ(l) ((l)->art_read)
+#define PLV1_ART_END (offsetof(struct pin_live_view_api, art_read) + sizeof(void *))
+#else
+struct plv1_art {
+    struct pin_live_view_api base;
+    int (*art_read)(const char *id, void *xrgb, uint32_t cap_bytes, struct pin_live_still *out);
+};
+#define PLV1_ART_READ(l) (((const struct plv1_art *)(l))->art_read)
+#define PLV1_ART_END sizeof(struct plv1_art)
+#endif
+static int live_art(const char *id, uint32_t *xrgb, int cap_px, ui_still_t *out)
+{
+    if (!xrgb) return -1;
+    struct pin_live_still st;
+    memset(&st, 0, sizeof st);
+    st.size = sizeof st;
+    int r = PLV1_ART_READ(live)(id, xrgb, (uint32_t)cap_px * 4u, &st);
+    if (r) return r;
+    if (!st.width || !st.height || st.stride != st.width * 4u) return -1;
+    if (out) { out->w = (int)st.width; out->h = (int)st.height; out->created_us = (long long)st.created_unix_us; }
+    return 0;
+}
 #ifdef PGL_HAS_PLANE_ALPHA
+static void ui_log_line(const char *line) { pin_log("%s", line); }
 static int live_view(const char *id, int *min_w, int *min_h)
 {
     struct pin_live_info inf;
     memset(&inf, 0, sizeof inf);
     inf.size = sizeof inf;
-    if (live->info(&inf) != 0 || inf.state != PIN_LIVE_FROZEN || !(inf.flags & PIN_LIVE_F_VIEW) || strcmp(inf.id, id)) return 0;
-    if (inf.view_w != DASH_W || inf.view_h != DASH_H) return 0;    // the UI's pixels are the screen's only at 1920x1080
+    int ir = live->info(&inf);
+    if (ir != 0 || (inf.state != PIN_LIVE_FROZEN && inf.state != PIN_LIVE_RUNNING) ||
+        !(inf.flags & PIN_LIVE_F_VIEW) || strcmp(inf.id, id) || inf.view_w != DASH_W || inf.view_h != DASH_H) {
+        static char said[72];                                       // once per game: why there is no picture
+        if (strcmp(said, id)) {
+            snprintf(said, sizeof said, "%s", id);
+            pin_log("dashboard: live view of %s: none (info %d, state %u, flags %x, view %ux%u, id %s)",
+                    id, ir, (unsigned)inf.state, (unsigned)inf.flags, (unsigned)inf.view_w, (unsigned)inf.view_h, inf.id);
+        }
+        return 0;                                                   // the UI's pixels are the screen's only at 1920x1080
+    }
     *min_w = (int)inf.min_w; *min_h = (int)inf.min_h;
-    return 1;
+    return inf.state == PIN_LIVE_RUNNING ? 2 : 1;                  // 2: it runs on under the dashboard, the picture is live
 }
-static int live_place(int x, int y, int w, int h)
+static int live_place(int x, int y, int w, int h, int rest)
 {
+    static int no_rest;                                            // a kernel from before PIN_LIVE_PLACE_REST
     struct pin_live_place pl;
     memset(&pl, 0, sizeof pl);
     pl.size = sizeof pl;
-    pl.flags = PIN_LIVE_PLACE_UNDER;
+    pl.flags = PIN_LIVE_PLACE_UNDER | (rest && !no_rest && w && h ? PIN_LIVE_PLACE_REST : 0);
     pl.x = x; pl.y = y; pl.w = (uint32_t)w; pl.h = (uint32_t)h;
     pl.alpha = 255;
-    return live->place(&pl);
+    int r = live->place(&pl);
+    if (r == PIN_E_INVAL && (pl.flags & PIN_LIVE_PLACE_REST)) {
+        pl.flags &= ~PIN_LIVE_PLACE_REST;
+        r = live->place(&pl);
+        if (r == 0) no_rest = 1;
+    }
+    return r;
 }
 static int live_alpha(int on) { pgl_plane_alpha = on; return 0; }
 #endif
+static const struct pin_live_surface_api *live_source;
+static int live_resolve_texture(unsigned texture, unsigned w, unsigned h, unsigned radius, uint64_t *serial)
+{
+    return pgl_live_texture(texture,live_source,w,h,radius,serial);
+}
 static ui_live_t live_calls;
 static void live_setup(const struct pin_boot *b)
 {
@@ -777,18 +1045,58 @@ static void live_setup(const struct pin_boot *b)
                  !live->still_info || !live->still_read)) live = 0;
     if (!live) { pin_log("dashboard: live view: not served by this kernel"); return; }
     live_calls.still = live_still;
+    if (live->size >= PLV1_ART_END && PLV1_ART_READ(live)) live_calls.art = live_art;   // OS 7: kept card art
 #ifdef PGL_HAS_PLANE_ALPHA
     live_calls.view = live_view;
     live_calls.place = live_place;
     live_calls.plane_alpha = live_alpha;
+    const struct pin_live_surface_api *source =
+        (const struct pin_live_surface_api *)b->get_abi(PIN_LIVE_SURFACE_ABI, sizeof *source);
+    if (source && source->abi_major == PIN_LIVE_SURFACE_ABI && source->size >= sizeof *source) {
+        live_source = source;
+        live_calls.resolve_texture = live_resolve_texture;
+    }
 #endif
     ui_live = &live_calls;
     pin_log("dashboard: live view: stills%s", live_calls.view ? " + the frozen game's picture" : "");
+    ui_log_hook = ui_log_line;
 }
 
-int pin_main(int argc, char **argv)
+// Back from a game that stays suspended (hold Home, or it went to the
+// card): its picture shrinks from the whole screen into its card. At start,
+// and each time a launch call returns to the resident dashboard.
+static void back_from_game(void)
 {
-    (void)argc; (void)argv;
+    const struct pin_boot *b = pin_boot_info();
+    if (ui_live && (b->launch_reason == PIN_LAUNCH_APP_SUSPENDED || b->launch_reason == PIN_LAUNCH_APP_EXITED)) {
+        struct pin_live_info inf;
+        memset(&inf, 0, sizeof inf);
+        inf.size = sizeof inf;
+        // held in memory: the kernel's name for it (an engine-run game is the game, not the engine)
+        if (b->launch_reason == PIN_LAUNCH_APP_SUSPENDED && live->info(&inf) == 0 &&
+            (inf.state == PIN_LIVE_FROZEN || inf.state == PIN_LIVE_RUNNING) && inf.id[0])
+            ui_live_returned(inf.id);
+        else if (b->last_app_id && b->last_app_id[0])
+            ui_live_returned(b->last_app_id);
+    }
+}
+
+#ifndef PIN_LAUNCH_F_STAY
+#define PIN_LAUNCH_F_STAY 4u
+#endif
+static int stay_set(int on)
+{
+    int r = __pin_abi->app_launch(0, on ? "" : "off", PIN_LAUNCH_F_STAY);
+    if (r != 0) return r;
+    ui_stay = on;
+    ui_stay_returned = on ? back_from_game : 0;
+    pin_log("dashboard: games %s in the background%s", on ? "keep running" : "pause", on ? "; it stays loaded behind them" : "");
+    return 0;
+}
+
+int pin_dashboard_run(const struct pin_dash_layout *layout)
+{
+    pin_dashboard_set_layout(layout);
     const struct pin_boot *b = pin_boot_info();
     const struct pin_debug_nav_api *debug_nav = b && b->get_abi ?
         (const struct pin_debug_nav_api *)b->get_abi(PIN_DEBUG_NAV_ABI,sizeof(struct pin_debug_nav_api)) : 0;
@@ -801,24 +1109,27 @@ int pin_main(int argc, char **argv)
     ui_clock_us = clock_us;
     ui_store_read = store_read;
     ui_store_write = store_write;
+    ui_shader_frame = shader_bg_frame;
     storage_setup();
-    ui_quake_hook = 0;                   // the built-in Quake exists only in the kernel's dashboard
+    osk_setup(b);
+#ifdef PIN_SHELL_HAS_WORK2
+    pin_shell_lazy_apps(1);              // the installed list is read on a worker; Home shows the cached one meanwhile
+#endif
+#if defined(PIN_SHELL_HAS_CLOUD_LAZY) && defined(PIN_SHELL_HAS_CLOUD)
+    if (pin_shell_work_io()) pin_shell_cloud_lazy(1);   // the cloud's look at the card's snapshots, on a worker too (WRQ1)
+#endif
     if (ui_init(DASH_W, DASH_H) != 0)
         pin_panic("dashboard: ui_init failed (no GPU)");
     t_start = pin_time_us();
     live_setup(b);
-    // Back from a game that stays suspended (hold Home, or it went to the
-    // card): its picture shrinks from the whole screen into its card.
-    if (ui_live && (b->launch_reason == PIN_LAUNCH_APP_SUSPENDED || b->launch_reason == PIN_LAUNCH_APP_EXITED)) {
-        struct pin_live_info inf;
-        memset(&inf, 0, sizeof inf);
-        inf.size = sizeof inf;
-        // held in memory: the kernel's name for it (an engine-run game is the game, not the engine)
-        if (b->launch_reason == PIN_LAUNCH_APP_SUSPENDED && live->info(&inf) == 0 && inf.state == PIN_LIVE_FROZEN && inf.id[0])
-            ui_live_returned(inf.id);
-        else if (b->last_app_id && b->last_app_id[0])
-            ui_live_returned(b->last_app_id);
-    }
+    back_from_game();
+    // "Keep games running in the background" (Settings > System, on by
+    // default; the project owner 2026-12-12: opt-out). The kernel's stay call (PIN_LAUNCH_F_STAY, OS 7) carries it:
+    // on, the dashboard stays loaded behind the games it starts and a game
+    // put away with Home plays on in its card; off, both are as in OS 6. Said
+    // at every start (the kernel keeps it while we are gone); a kernel that
+    // refuses even "off" has neither, and the setting is not offered.
+    if (stay_set(ui_keep_games_running()) == 0) ui_stay_set = stay_set;
     sync_last_device();
     events_hook();
     pointer_setup();
@@ -866,11 +1177,13 @@ int pin_main(int argc, char **argv)
         ui_input_t in;
         memset(&in, 0, sizeof in);
         in.held = held_actions(report);  // ui.c ignores actions itself while a text field is active
+        hints_sync();
         in.hid = report;
         in.show_perf = perf;
         in.perf_extra = 0;
         in.pad_last = pad_last;
         in.pad_style = pad_style;
+        in.pad_swapped = pad_swap;
         in.mouse_dx = m_dx; in.mouse_dy = m_dy; in.mouse_wheel = m_wheel; in.mouse_pan = m_pan;
         in.mouse_down = m_down; in.mouse_held = m_held;
         struct pin_pointer_state ps;

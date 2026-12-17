@@ -1,0 +1,111 @@
+# Microapp tabs (7.2, ui.h ui_app_tab; the mock's Z:tabs): Social on a tab of its own, Jellyfin and
+# DLNA sharing Media, all three off the Apps tab. Chips switch a shared tab's app and it is
+# remembered; OK opens the app; Back and the bumpers as on every tab; uninstalling a tab's last
+# app removes the tab; more tabs than the bar has room for fold into More; a bad tab id is no tab.
+# Run with UI_HOST_STORE=1 to see tabs.json written (UI_HOST_STORE_LOG=1 prints it).
+W:1500
+Z:tabs-want,-
+E:dashboard.apps
+W:600
+Z:tabs-apps,dev.pinstant.calculator,1
+Z:tabs,on
+Z:tabs-want,Media|Social
+E:dashboard.apps
+W:600
+D:tabs_apps
+Z:tabs-apps,org.pinstant.jellyfin,0
+Z:tabs-apps,org.pinstant.dlna,0
+Z:tabs-apps,org.pinstant.micro.social,0
+Z:tabs-apps,dev.pinstant.calculator,1
+# RB from Store: Media, the first app tab. Focus goes into it: the first chip (by title, DLNA Music)
+E:dashboard.store
+W:600
+K:TNEXT
+W:900
+Z:1,6
+G:4600
+Z:tabs-want,Media|Social
+D:tabs_media
+# Right: Jellyfin's chip, and Jellyfin is shown
+K:RIGHT
+W:500
+G:4601
+D:tabs_media_jellyfin
+N:tabs_media
+# Down: its card; OK opens it (the mock: it ran and was closed) and the tab is still here
+K:DOWN
+W:400
+G:4650
+K:OK
+W:600
+Z:1,6
+# Back: the tab bar, Right: Social (one app, no chips), Down: its card
+K:BACK
+W:300
+Z:0,6
+K:RIGHT
+W:600
+Z:0,7
+K:DOWN
+W:500
+G:4650
+D:tabs_social
+K:RIGHT
+W:300
+G:4651
+# Settings stays last, after Social. RB wraps from Settings to Home.
+K:TNEXT
+W:900
+Z:1,5
+Z:tabs-want,Media|Social
+K:TNEXT
+W:900
+Z:1,0
+# Back to Media through the route: the app last shown (Jellyfin) is shown and focused
+E:dashboard.tab.media
+W:900
+G:4601
+# Back twice: the tab bar, then Home
+K:BACK
+W:300
+Z:0,6
+K:BACK
+W:600
+Z:0,0
+# Uninstall DLNA: Media is Jellyfin alone (no chips). Then Jellyfin: no Media tab (the screen goes Home)
+E:dashboard.tab.media
+W:600
+Z:tabs,rm,org.pinstant.dlna
+Z:tabs-want,Media|Social
+W:600
+D:tabs_media_one
+Z:tabs,rm,org.pinstant.jellyfin
+Z:tabs-want,Social
+W:600
+Z:0,0
+# More tabs than there is room for: the last ones fold into More; a bad tab id gives no tab
+Z:tabs,many
+Z:tabs-want,Clocks|Media|News|Photos|Podcasts|More
+W:600
+Z:tabs-apps,dev.test.broken,0
+E:dashboard.apps
+W:600
+D:tabs_many_apps
+Z:tabs-apps,dev.test.broken,1
+Z:tabs-apps,dev.test.weather,1
+Z:tabs-apps,dev.test.news,0
+E:dashboard.tab.more
+W:900
+Z:tabs-want,Clocks|Media|News|Photos|Podcasts|More
+D:tabs_many_more
+Z:tabs,off
+Z:tabs-want,-
+Z:tabs,mini
+Z:tabs-want,-
+E:dashboard.apps
+W:600
+Z:tabs-apps,org.pinstant.micro.social,0
+Z:tabs-apps,org.pinstant.jellyfin,0
+Z:tabs-apps,org.pinstant.dlna,0
+Z:tabs-apps,dev.pinstant.calculator,1
+Z:tabs,off

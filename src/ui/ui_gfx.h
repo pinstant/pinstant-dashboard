@@ -76,7 +76,7 @@ void ugfx_pop(void);
 void ugfx_rrect_grad(float x, float y, float w, float h, float r, ucol top, ucol mid, float at, ucol bottom);
 
 // Images.
-typedef struct { unsigned id; int w, h; float op0, op1; } utex;   // id 0 = none; op0..op1: rows (0..1) known fully opaque
+typedef struct { unsigned id; int w, h; float op0, op1; int opaque; } utex;   // id 0 = none; op0..op1: rows (0..1) known fully opaque; opaque: every texel
 // From ARGB8888 pixels (0xAARRGGBB). The texture is resampled to a power of
 // two <= max_side with a full mip chain. round_px > 0 bakes rounded corners
 // (radius in source pixels) into the alpha.
@@ -86,6 +86,10 @@ int  ugfx_tex_argb(utex *t, const uint32_t *argb, int w, int h, int stride,
 uint32_t *ugfx_prepare_thumb(const uint32_t *argb, int w, int h, int stride,
                              float round_px, int max_side, int *out_w, int *out_h);
 int ugfx_tex_prepared(utex *t, const uint32_t *px, int tw, int th, int w, int h, int mipmaps);
+int ugfx_stream_name(utex *t, int w, int h);
+#if UI_STUB_DATA
+void ugfx_mock_texture(unsigned texture, const uint32_t *rgba, int w, int h);
+#endif
 void ugfx_tex_free(utex *t);
 void ugfx_image(const utex *t, float x, float y, float w, float h, ucol tint);
 // Source sub-rectangle in 0..1 texture coordinates.
@@ -93,6 +97,14 @@ void ugfx_image_uv(const utex *t, float x, float y, float w, float h,
                    float u0, float v0, float u1, float v1, ucol tint);
 // Fill (x,y,w,h) keeping the image's aspect (crop the overflow), src_aspect = w/h.
 void ugfx_image_cover(const utex *t, float x, float y, float w, float h, float src_aspect, ucol tint);
+// The same, keeping the part of the source at (ax, ay) when it overflows: 0 left/top, 1 right/bottom.
+void ugfx_image_cover_at(const utex *t, float x, float y, float w, float h, float src_aspect, float ax, float ay, ucol tint);
+// Called (once) just before the frame's first draw: the UI defers its
+// background so an opaque hero drawn first can leave out what it covers.
+extern void (*ugfx_pre_draw)(void);
+void ugfx_clear_color(ucol c);                // ugfx_begin clears to this (default the dark void)
+int  ugfx_any_drawn(void);                   // something drawn this frame yet
+int  ugfx_plain(void);                       // no scale, clip or fade in effect: drawn where asked
 
 // A window through this plane (the live-view morph, ui_morph.h). ugfx_hole
 // makes the whole frame opaque, then lets the rounded rect through: alpha 0
@@ -125,6 +137,7 @@ typedef struct {
     ucol fill, rim, edge, panel, lit;                 // glass, glass-rim, glass-edge, glass-panel, raspberry-lit
     ucol accent, tint;                                // accent; what blurred glass is tinted with
     float keep, keep_bar;                             // share of the blurred backdrop a blurred surface keeps; the tab bar and status pill
+    float blur;                                       // BLUR: how far it spreads, 0..1 (Glass blur; 1 = pgl's full blur)
     // the smoke ring: colour at the outline and of the far wisps, how much it covers what is
     // under it, strength and whiteness of the thin line on the outline, brightness, body
     // thickness and wisp length (px), and whether the solid accent rim is drawn with it
@@ -140,13 +153,32 @@ int  ugfx_glass(void);                                // UGLASS_* in effect
 int  ugfx_ring(void);                                 // URING_* in effect
 enum { USURF_BAR, USURF_BUTTON, USURF_CHIP, USURF_FIELD, USURF_DIALOG, USURF_TOAST,   // small: may blur
        USURF_PANEL, USURF_ROW,                                                          // large: tint + rim only
+       USURF_CARD,                                                                      // a game card: faint frosted white + rim
        USURF_LIT };                                                                     // the selected tab / section
 // A surface of `kind`. `classic` is its flat fill (what UGLASS_OFF draws).
 void ugfx_surface(float x, float y, float w, float h, float r, int kind, ucol classic);
+// The next ugfx_surface leaves out (x0,y0)-(x1,y1): whole pixels that opaque
+// art drawn straight after it covers (its fill only; rims are drawn whole).
+void ugfx_surface_hole(float x0, float y0, float x1, float y1);
+void ugfx_rrect_hole(float x, float y, float w, float h, float r, ucol c, const float *hole);
 // What is behind the next blurred surface has changed since the last one
 // (the top bar over scrolled content, a dialog over the screen).
 void ugfx_backdrop_stale(void);
+void ugfx_art_backdrop(void);    // after the full-screen hero and scrim, before foreground cards
+void ugfx_bar_strip(int enabled);  // limit the top bar copy when no overlay needs it
+void ugfx_blur_bg(const utex *t);    // the blurred background card glass shows (0: none)
 void ugfx_backdrop_dim(ucol shade);  // a flat full-screen shade was drawn: glass that reuses the older copy shades it itself
+int  ugfx_frost_screen_tint(float a, ucol tint);   // the same with a flat tint over it in one pass; 0: not drawn
+// Called at the frame's start when a full-strength dialog frost is coming: until
+// the frost, draws only go into the backdrop it is made from (the opaque frost
+// covers them), when the last frame's frost came out whole.
+void ugfx_hide_until_frost(void);
+// Called at the frame's start while a dialog fades in over a screen that holds
+// still: the screen goes into a full-resolution layer kept while it stays the
+// same (drawn back at the first blurred copy, the frost, or ugfx_freeze_end).
+void ugfx_freeze_begin(void);
+void ugfx_freeze_end(void);
+void ugfx_frost_screen(float a);  // a dialog's scrim: the screen behind, blurred (Glass blur on), faded in by a
 void ugfx_backdrop_now(void);    // take the blurred copy of the screen as it is now (blurred glass only)
 // The smoke ring round a focused widget; call last in the frame. `id` names
 // the widget and `group` its screen: the ring glides to a near neighbour in

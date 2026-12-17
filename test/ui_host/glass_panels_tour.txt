@@ -1,0 +1,22 @@
+# Glass on panels, rows and the dialog scrim (Glass blur on: the picture behind is blurred)
+W:1500
+E:dashboard.details dev.lumen.neondrift
+W:1200
+D:gp_game_page
+E:dashboard.settings.storage
+W:1200
+D:gp_storage
+F:4402
+W:400
+K:OK
+W:900
+D:gp_dialog
+K:BACK
+W:600
+l:2,1,1,0
+E:dashboard.settings.storage
+W:900
+F:4402
+K:OK
+W:900
+D:gp_dialog_blur0

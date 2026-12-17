@@ -31,14 +31,24 @@ void pgl_shutdown(void);
 
 static int ok, W, H;
 static float galpha = 1.0f;
+void ugfx_parents_reset(void);
 static unsigned bound = 0xFFFFFFFFu;
 static unsigned char img_used[IMG_IDS];
 static utex logo_tex[UI_LOGO_COUNT];
 static void load_logos(void);
 static ugfx_look_t look = { .fill = 0xC217141Cu, .panel = 0xE017141Cu };
 static int fx_on, glass_now, ring_now;   // this frame: effect programs usable, levels in effect
+// Zero selects the cached wallpaper. A hero overrides it for this frame,
+// even if its GPU blur is unavailable (never show unrelated wallpaper).
+static int has_art;
+static unsigned art_blur;
+#if UI_STUB_DATA
+int ugfx_test_art_blur(void) { return has_art ? (art_blur ? 1 : -1) : 0; }
+#endif
 static unsigned bd_tex;                  // the blurred backdrop glass shows
 static int bd_n, bd_stale, noise_ok;
+static int bar_strip, bd_height;
+void ugfx_bar_strip(int enabled) { bar_strip = enabled; }
 // Fill accounting in host previews (test/support/pgl/pgl_soft.c): name what is being drawn.
 #ifdef UGFX_STATS
 extern int pgl_soft_stat_cat;
@@ -55,13 +65,34 @@ static int st_hold;
 static int drawn, cuts = 1;
 static struct { int on; float x, y, w, h, r, spread; ucol c; } shp;     // the shadow held back (ugfx_glow)
 static void shadow_flush(void);
-#define STAT(c) do { shadow_flush(); drawn = 1; STAT0(c); } while (0)
+void (*ugfx_pre_draw)(void);
+static int hiding, frost_ok, frost_drawn;             // ugfx_hide_until_frost
+static void hiding_off(void);
+enum { FRZ_SLOT = 1 };                                   // ugfx_freeze_begin's layer (slot 0: the smoke ring's half-size one)
+static int frz_open, frz_used, frz_held;               // ugfx_freeze_begin: open now; used this frame; slot has memory
+static void freeze_end_(void);
+// The deferred background binds its own texture: the caller's (bound just
+// before STAT, e.g. the atlas for text) is bound again after it, or the first
+// draw of a frame samples the background (the "Storage" label as a strip).
+static void bind(unsigned id);
+static void pre_draw(void)
+{
+    void (*f)(void) = ugfx_pre_draw;
+    unsigned was = bound;
+    ugfx_pre_draw = 0;
+    f();
+    if (was != 0xFFFFFFFFu) bind(was);
+}
+#define STAT(c) do { if (ugfx_pre_draw) pre_draw(); shadow_flush(); drawn = 1; STAT0(c); } while (0)
 void ugfx_test_cuts(int on) { cuts = on; }
 static ucol bd_dim;                      // a full-screen shade drawn since the last copy of the screen was taken
 static struct { float cx, cy, s; } xf[8];// ugfx_push_scale stack (glass needs screen positions)
 static int nxf;
 
 int ugfx_ok(void) { return ok; }
+int ugfx_any_drawn(void) { return drawn; }
+static ucol clear_col = TK_VOID;
+void ugfx_clear_color(ucol c) { clear_col = c; }   // the frame starts this colour (the clear is free on the GPU's tiles)
 int ugfx_w(void) { return W; }
 int ugfx_h(void) { return H; }
 void ugfx_set_alpha(float a) { shadow_flush(); galpha = a < 0 ? 0 : a > 1 ? 1 : a; }
@@ -203,14 +234,20 @@ uint32_t *ugfx_prepare_thumb(const uint32_t *argb, int w, int h, int stride,
     return px;
 }
 
-int ugfx_tex_prepared(utex *t, const uint32_t *px, int tw, int th, int w, int h, int mipmaps)
+int ugfx_stream_name(utex *t, int w, int h)
 {
-    t->id=0;
-    if (!ok || !px || tw<=0 || th<=0) return -1;
+    if (!ok || w<=0 || h<=0) return -1;
     int id=-1;
     for (int i=0; i<IMG_IDS; i++) if (!img_used[i]) { id=i; break; }
     if (id<0) return -1;
     img_used[id]=1; t->id=IMG_ID0+id; t->w=w; t->h=h;
+    return 0;
+}
+
+int ugfx_tex_prepared(utex *t, const uint32_t *px, int tw, int th, int w, int h, int mipmaps)
+{
+    t->id=0;
+    if (!px || tw<=0 || th<=0 || ugfx_stream_name(t,w,h)) return -1;
     // The rows around the middle that are opaque from edge to edge (art with rounded
     // corners: all but the corner rows), less two texels for filtering: a shadow
     // under them cannot show (ugfx_image_uv).
@@ -223,6 +260,7 @@ int ugfx_tex_prepared(utex *t, const uint32_t *px, int tw, int th, int w, int h,
             if (up) r0=y; else r1=y;
         }
     t->op0=t->op1=0;
+    t->opaque=r0==0 && r1==th-1;
     if (r1-r0>=8) { t->op0=(float)(r0+2)/th; t->op1=(float)(r1-1)/th; }
     bind(t->id);
     if (mipmaps) upload_mips((uint32_t *)px,tw,th);
@@ -247,6 +285,18 @@ int ugfx_tex_argb(utex *t, const uint32_t *argb, int w, int h, int stride,
     free(px);
     return result;
 }
+
+#if UI_STUB_DATA
+void ugfx_mock_texture(unsigned texture, const uint32_t *rgba, int w, int h)
+{
+    bind(texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+}
+#endif
 
 void ugfx_tex_free(utex *t)
 {
@@ -314,6 +364,7 @@ int ugfx_glass(void) { return glass_now; }
 int ugfx_ring(void) { return ring_now; }
 
 static int clip_on;
+int ugfx_plain(void) { return !nxf && !clip_on && galpha >= 1; }   // no scale, clip or fade in effect
 void ugfx_begin(void)
 {
     glViewport(0, 0, W, H);
@@ -329,17 +380,29 @@ void ugfx_begin(void)
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     glEnable(GL_TEXTURE_2D);
     glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
-    glClearColor(((TK_VOID >> 16) & 255) / 255.0f, ((TK_VOID >> 8) & 255) / 255.0f, (TK_VOID & 255) / 255.0f, 1);
+    glClearColor(((clear_col >> 16) & 255) / 255.0f, ((clear_col >> 8) & 255) / 255.0f, (clear_col & 255) / 255.0f, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     clip_on = 0;
     galpha = 1;
     nxf = 0;
     drawn = 0; shp.on = 0;
+    has_art = 0; art_blur = 0;
+    bar_strip = 0; bd_height = H;
     bd_tex = 0; bd_n = 0; bd_stale = 0; bd_dim = 0;
+    ugfx_parents_reset();
     fx_used_last = fx_used; fx_used = 0;
 #if UGFX_FX
     int want = look.glass == UGLASS_BLUR || look.ring == URING_SMOKE;
     pgl_fx_set_level(!want ? PGL_FX_SIMPLE : look.quality == UQUALITY_HIGH ? PGL_FX_HIGH : PGL_FX_MEDIUM);
+#ifdef PGL_FX_HAS_BLUR_SPREAD
+    // bar and dialog glass: Glass blur scales pgl's spread (this process only; read as each
+    // frame's blurred copy is taken, so a change shows on the next frame)
+#ifdef PGL_FX_FINE_BLUR
+    pgl_fx_blur_spread = look.blur;
+#else
+    pgl_fx_blur_spread = look.blur > 0 ? look.blur * 0.30f : 1.0f;
+#endif
+#endif
 #endif
     fx_on = ugfx_fx();
     glass_now = look.glass == UGLASS_BLUR && !fx_on ? UGLASS_SIMPLE : look.glass;
@@ -348,7 +411,18 @@ void ugfx_begin(void)
 
 void ugfx_end(void)
 {
+    if (ugfx_pre_draw) pre_draw();                        // nothing drawn after it: still the background
     shadow_flush();
+#if UGFX_FX
+    freeze_end_();
+#if defined(PGL_FX_HAS_FULL_LAYER)
+    if (frz_held && !frz_used) { pgl_fx_layer_free(FRZ_SLOT); frz_held = 0; }   // not in use any more: its memory back
+#endif
+    frz_used = 0;
+    if (hiding) hiding_off();                             // no frost came (the dialog went): not again until one does
+    if (!frost_drawn) frost_ok = 0;
+    frost_drawn = 0;
+#endif
     pgl_swap();
 }
 
@@ -481,6 +555,16 @@ static void nine(float x, float y, float w, float h, float r, int sx, int sy, in
     glEnd();
 }
 
+// A rounded rect less a hole (whole pixels of opaque art drawn over it next).
+void ugfx_rrect_hole(float x, float y, float w, float h, float r, ucol c, const float *hole)
+{
+    if (!hole) { ugfx_rrect(x, y, w, h, r, c); return; }
+    STAT(ST_FILL);
+    if (w <= 0 || h <= 0 || !(c >> 24)) return;
+    nine_hole = hole;
+    nine(x, y, w, h, r < 0.5f ? 0.5f : r, UI_SHAPE_DISK_X, UI_SHAPE_DISK_Y, UI_SHAPE_DISK_N, c);
+    nine_hole = 0;
+}
 void ugfx_rrect(float x, float y, float w, float h, float r, ucol c)
 {
     STAT(ST_FILL);
@@ -692,8 +776,9 @@ static float draw_run(const ui_font_t *f, float x, float y, const char *s, const
 float ugfx_text(int font, float x, float y, ucol c, const char *s)
 {
     if (!s || !*s) return 0;
-    bind(ATLAS_ID);
+    // STAT may draw the deferred picture background and bind its texture.
     STAT(ST_TEXT);
+    bind(ATLAS_ID);
     glBegin(GL_QUADS);
     col(c);
     float e = draw_run(&ui_fonts[font], x, y, s, 0);
@@ -718,8 +803,8 @@ float ugfx_text_fit(int font, float x, float y, ucol c, const char *s, float max
         p = q;
         if (*p != ' ') cut = p;
     }
-    bind(ATLAS_ID);
     STAT(ST_TEXT);
+    bind(ATLAS_ID);
     glBegin(GL_QUADS);
     col(c);
     float e = draw_run(f, x, y, s, cut);
@@ -762,8 +847,8 @@ static int wrap(int font, float x, float y, ucol c, const char *s, float max_w, 
                 ugfx_text_fit(font, x, y + lines * f->line, c, tmp, max_w);
                 return lines + 1;
             }
-            bind(ATLAS_ID);
             STAT(ST_TEXT);
+            bind(ATLAS_ID);
             glBegin(GL_QUADS);
             col(c);
             draw_run(f, x, y + lines * f->line, s, end);
@@ -901,17 +986,28 @@ void ugfx_backdrop_dim(ucol shade) { bd_dim = shade; }
 // pgl has slots left), or 0.
 static unsigned backdrop(void)
 {
+    if (ugfx_pre_draw) pre_draw();                        // the copy must have the background in it
     shadow_flush();
-    if ((!bd_tex || bd_stale) && bd_n < PGL_FX_BACKDROPS) {
-        // (a copy is kept while what is behind it stays the same: a still screen pays once)
+    // A fixed slot keeps the strip allocation stable. 160 includes padding
+    // below the pills for the filter. Never stretch a strip over a dialog.
+    int height = bar_strip ? 160 : H;
+    if ((!bd_tex || bd_stale || bd_height != height) && bd_n < PGL_FX_BACKDROPS - 1) {
+        unsigned flags = 0;
 #ifdef PGL_FX_IF_SAME
-        unsigned t = pgl_fx_backdrop(bd_n, 0, 0, W, H, cuts ? PGL_FX_IF_SAME : 0);
-#else
-        unsigned t = pgl_fx_backdrop(bd_n, 0, 0, W, H, 0);
+        if (cuts) flags |= PGL_FX_IF_SAME;
 #endif
+#ifdef PGL_FX_FINE_BLUR
+        flags |= PGL_FX_FINE_BLUR;
+#endif
+        int slot = bar_strip ? PGL_FX_BACKDROPS - 1 : bd_n;
+        unsigned t = pgl_fx_backdrop(slot, 0, 0, W, height, flags);
         bound = 0xFFFFFFFFu;
-        if (t) { bd_tex = t; bd_n++; bd_dim = 0; }
+        if (t) {
+            bd_tex = t; bd_height = height; bd_dim = 0;
+            if (!bar_strip) bd_n++;
+        }
     }
+    if (height != bd_height) return 0;
     bd_stale = 0;
     return bd_tex;
 }
@@ -920,10 +1016,88 @@ void ugfx_backdrop_now(void) { if (glass_now) { bd_stale = 1; backdrop(); } }
 void ugfx_backdrop_now(void) {}
 #endif
 #if UGFX_FX
+static int glass_blur_over(float x, float y, float w, float h, float r, float keep, ucol over);
+static int glass_blur(float x, float y, float w, float h, float r, float keep) { return glass_blur_over(x, y, w, h, r, keep, 0); }
+#endif
+// Draws hidden until the frost (ugfx_hide_until_frost): on while hiding; the
+// last frame's frost came out whole (so this frame's will: it is opaque).
+// The screen frozen under a dialog that is fading in: everything up to the first
+// blurred copy (or the frost) is drawn into a full-resolution layer, and the layer
+// onto the frame. pgl keeps the layer while those draws stay the same
+// (PGL_FX_IF_SAME), so a still screen is drawn once and then costs one quad a
+// frame. The layer (about 8 MB at 1080p) is freed at the end of the first frame
+// that does not use it.
+void ugfx_freeze_begin(void)
+{
+#if UGFX_FX && defined(PGL_FX_HAS_FULL_LAYER)
+    if (!fx_on || frz_open || ugfx_any_drawn() || nxf || clip_on) return;
+    if (pgl_fx_layer_begin(FRZ_SLOT, 0, 0, W, H, PGL_FX_LAYER_FULL | PGL_FX_IF_SAME)) frz_open = frz_used = frz_held = 1;
+#endif
+}
+static void freeze_end_(void)
+{
+#if UGFX_FX && defined(PGL_FX_HAS_FULL_LAYER)
+    if (!frz_open) return;
+    if (ugfx_pre_draw) pre_draw();                        // (the background belongs in it)
+    shadow_flush();
+    frz_open = 0;
+    unsigned t = pgl_fx_layer_end();
+    if (!t) return;
+    bind(t);                                             // opaque content, 1:1: copied, not blended
+    glDisable(GL_BLEND);
+    glBegin(GL_QUADS);
+    glColor4f(1, 1, 1, 1);
+    vq(0, 0, (float)W, (float)H, 0, 0, 1, 1);
+    glEnd();
+    glEnable(GL_BLEND);
+#endif
+}
+void ugfx_freeze_end(void) { freeze_end_(); }
+void ugfx_hide_until_frost(void)
+{
+#if UGFX_FX && defined(PGL_FX_HAS_UNSEEN)
+    if (glass_now == UGLASS_BLUR && fx_on && frost_ok && !hiding) { pgl_fx_unseen(1); hiding = 1; }
+#endif
+}
+static void hiding_off(void)
+{
+#if UGFX_FX && defined(PGL_FX_HAS_UNSEEN)
+    if (hiding) { shadow_flush(); pgl_fx_unseen(0); hiding = 0; }
+#endif
+}
+// A dialog's scrim with Glass blur on: the whole screen as it is now, blurred, faded in by a,
+// with the scrim's tint (colour and alpha) over it in the same pass. One more blurred copy
+// while it shows; a still screen pays once. 0: not drawn (draw the scrim plainly).
+int ugfx_frost_screen_tint(float a, ucol tint)
+{
+#if UGFX_FX
+    int was = hiding;
+    freeze_end_();
+    if (ugfx_pre_draw) pre_draw();                        // (still hidden: the copy needs it, the frost covers it)
+    hiding_off();
+    int ok = 0;
+    if (glass_now == UGLASS_BLUR && fx_on && a > 0.01f) {
+        float ga = galpha;
+        galpha = a;                                      // (the frame's copy so far: a new one costs a frame at 30 fps)
+        ok = glass_blur_over(0, 0, (float)W, (float)H, 0, 1.0f, tint);
+        galpha = ga;
+    }
+    // Opaque and whole: what was drawn before it may be hidden next frame (it covers all of it).
+    frost_ok = ok && a >= 1 && !nxf && !clip_on;
+    frost_drawn = 1;
+    if (was && !frost_ok) ugfx_rect(0, 0, (float)W, (float)H, TK_VOID);   // (one frame without it: a plain backdrop)
+    return ok;
+#else
+    (void)a; (void)tint;
+    return 0;
+#endif
+}
+void ugfx_frost_screen(float a) { ugfx_frost_screen_tint(a, 0); }
+#if UGFX_FX
 
 // The rounded rect as blurred glass: the disk 9-slice as the shape, the
 // backdrop behind each vertex, lighter towards the top.
-static int glass_blur(float x, float y, float w, float h, float r, float keep)
+static int glass_blur_over(float x, float y, float w, float h, float r, float keep, ucol over)
 {
     STAT(ST_GLASS);
     unsigned bd = backdrop();
@@ -937,6 +1111,19 @@ static int glass_blur(float x, float y, float w, float h, float r, float keep)
         p[1] += (float)((bd_dim >> 8) & 255) / 255 * a * keep;
         p[2] += (float)(bd_dim & 255) / 255 * a * keep;
         p[3] = keep * (1 - a);
+    }
+    // A flat colour `over` (alpha s) drawn over this glass, folded in: one pass. The glass at
+    // opacity a then the colour leave (1-s)(1-a) of what was there: opacity k = 1 - that, and
+    // the glass colour G becomes (s*S + (1-s)*a*G) / k.
+    float op = galpha, lscale = 1;
+    if (over >> 24) {
+        float s = (float)(over >> 24) / 255, k = 1 - (1 - s) * (1 - galpha);
+        float g = (1 - s) * galpha / k;
+        p[0] = p[0] * g + (float)((over >> 16) & 255) / 255 * s / k;
+        p[1] = p[1] * g + (float)((over >> 8) & 255) / 255 * s / k;
+        p[2] = p[2] * g + (float)(over & 255) / 255 * s / k;
+        p[3] *= g;
+        lscale = g; op = k;
     }
     if (!pgl_fx_begin(PGL_FX_GLASS, p, 4)) return 0;
     fx_used = 1;
@@ -959,7 +1146,7 @@ static int glass_blur(float x, float y, float w, float h, float r, float keep)
                 int ii = i + (k == 1 || k == 2), jj = j + (k >= 2);
                 float px = xs[ii], py = ys[jj];
                 to_screen(&px, &py);
-                glColor4f(px / (float)W, py / (float)H, galpha, lift * (1 - (ys[jj] - y) / h));
+                glColor4f(px / (float)W, py / (float)bd_height, op, lift * lscale * (1 - (ys[jj] - y) / h));
                 glTexCoord2f(us[ii], vs[jj]);
                 glVertex2f(xs[ii], ys[jj]);
             }
@@ -971,18 +1158,134 @@ static int glass_blur(float x, float y, float w, float h, float r, float keep)
 }
 #endif
 
+// The background picture, heavily blurred, once per background (ui.c bakes
+// it small, so it costs one tiny texture): card glass samples it at its own
+// screen position, so a card is frosted over a blurred copy of what is
+// behind it without blurring the screen every frame. Plain quads (bands that
+// follow the corners), so no GPU effect is involved.
+// The complete background is now in the command list, including both
+// sides of any crossfade. Use one full-screen slot for all card interiors.
+// Other surfaces can capture a later layer without changing this texture.
+void ugfx_art_backdrop(void)
+{
+    has_art = 1;
+    art_blur = 0;
+#if UGFX_FX
+    if (glass_now != UGLASS_BLUR || !fx_on || bd_n >= PGL_FX_BACKDROPS - 1) return;
+    if (ugfx_pre_draw) pre_draw();
+    shadow_flush();
+    unsigned flags = PGL_FX_IF_SAME;
+#ifdef PGL_FX_FINE_BLUR
+    flags |= PGL_FX_FINE_BLUR;
+#endif
+    art_blur = pgl_fx_backdrop(bd_n, 0, 0, W, H, flags);
+    if (art_blur) bd_n++;
+    bound = 0xFFFFFFFFu;
+    ugfx_backdrop_stale();
+#endif
+}
+
+static const utex *blur_bg;
+void ugfx_blur_bg(const utex *t) { blur_bg = t && t->id ? t : 0; }
+// The next surface's hole (ugfx_surface_hole): opaque art drawn over it next.
+static float surf_hole[4];
+static int surf_hole_on;
+void ugfx_surface_hole(float x0, float y0, float x1, float y1)
+{
+    surf_hole[0] = x0; surf_hole[1] = y0; surf_hole[2] = x1; surf_hole[3] = y1;
+    surf_hole_on = x1 > x0 && y1 > y0;
+}
+static void bf_vertex(float px, float py)
+{
+    float sx = px, sy = py;
+    to_screen(&sx, &sy);
+    glTexCoord2f(sx / (float)W, sy / (float)H);
+    glVertex2f(px, py);
+}
+static void blur_fill_hole(float x, float y, float w, float h, float r, const float *hole);
+static void blur_fill(float x, float y, float w, float h, float r) { blur_fill_hole(x, y, w, h, r, 0); }
+static void blur_fill_hole(float x, float y, float w, float h, float r, const float *hole)
+{
+    unsigned source = has_art ? art_blur : blur_bg ? blur_bg->id : 0;
+    if (!source) return;
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    enum { SEG = 6 };
+    float ys[2 * SEG + 2], in[2 * SEG + 2];
+    int n = 0;
+    for (int i = 0; i <= SEG; i++) {                      // the top corners' bands, then the bottom's
+        float a = (float)i / SEG * 1.5707963f;
+        ys[n] = y + r - r * cosf(a); in[n++] = r - r * sinf(a);
+    }
+    for (int i = 0; i <= SEG; i++) {
+        float a = (float)i / SEG * 1.5707963f;
+        ys[n] = y + h - r + r * sinf(a); in[n++] = r - r * cosf(a);
+    }
+    bind(source);
+    glBegin(GL_QUADS);
+    col(0xFFFFFFFFu);
+    for (int k = 0; k + 1 < n; k++) {
+        if (ys[k + 1] <= ys[k]) continue;
+        float px[4] = { x + in[k], x + w - in[k], x + w - in[k + 1], x + in[k + 1] };
+        float py[4] = { ys[k], ys[k], ys[k + 1], ys[k + 1] };
+        float lmax = fmaxf(px[0], px[3]), rmin = fminf(px[1], px[2]);
+        if (hole && hole[0] > lmax && hole[2] < rmin && hole[1] < py[2] && hole[3] > py[0]) {
+            // the band around the hole: above and below it whole, beside it in two pieces
+            float t0 = fmaxf(hole[1], py[0]), t1 = fminf(hole[3], py[2]);
+            float k0 = (t0 - py[0]) / (py[2] - py[0]), k1 = (t1 - py[0]) / (py[2] - py[0]);
+            float l0 = px[0] + (px[3] - px[0]) * k0, l1 = px[0] + (px[3] - px[0]) * k1;
+            float r0 = px[1] + (px[2] - px[1]) * k0, r1 = px[1] + (px[2] - px[1]) * k1;
+            if (t0 > py[0]) { bf_vertex(px[0], py[0]); bf_vertex(px[1], py[0]); bf_vertex(r0, t0); bf_vertex(l0, t0); }
+            bf_vertex(l0, t0); bf_vertex(hole[0], t0); bf_vertex(hole[0], t1); bf_vertex(l1, t1);
+            bf_vertex(hole[2], t0); bf_vertex(r0, t0); bf_vertex(r1, t1); bf_vertex(hole[2], t1);
+            if (t1 < py[2]) { bf_vertex(l1, t1); bf_vertex(r1, t1); bf_vertex(px[2], py[2]); bf_vertex(px[3], py[2]); }
+            continue;
+        }
+        for (int v = 0; v < 4; v++) bf_vertex(px[v], py[v]);
+    }
+    glEnd();
+}
+
+// Surfaces drawn this frame that a panel or row may sit on (panels, cards, dialogs, toasts):
+// one inside them shows what they show, not the background picture again.
+static struct { float x, y, w, h; } parent[16];
+static int nparent;
+void ugfx_parents_reset(void) { nparent = 0; }
+static int in_parent(float x, float y, float w, float h)
+{
+    for (int i = 0; i < nparent; i++)
+        if (x >= parent[i].x - 1 && y >= parent[i].y - 1 && x + w <= parent[i].x + parent[i].w + 1 && y + h <= parent[i].y + parent[i].h + 1) return 1;
+    return 0;
+}
 void ugfx_surface(float x, float y, float w, float h, float r, int kind, ucol classic)
 {
     if (w <= 0 || h <= 0) return;
+    int inside = (kind == USURF_PANEL || kind == USURF_ROW) && in_parent(x, y, w, h);
+    if ((kind == USURF_PANEL || kind == USURF_CARD || kind == USURF_DIALOG || kind == USURF_TOAST) && nparent < 16) {
+        parent[nparent].x = x; parent[nparent].y = y; parent[nparent].w = w; parent[nparent].h = h; nparent++;
+    }
     if (kind == USURF_LIT) {                             // selected tab / section: a lit pill, no underline
         ugfx_rrect(x, y, w, h, r, look.lit);
         if (!look.light) ugfx_rrect_line(x, y, w, h, r, 1, look.rim);
         return;
     }
+    const float *hole = surf_hole_on && !nxf ? surf_hole : 0;   // opaque art comes next over this part
+    surf_hole_on = 0;
+    if (kind == USURF_CARD) {                            // barely there: lifts, never dims, what is behind
+        if (glass_now == UGLASS_OFF) { ugfx_rrect_hole(x, y, w, h, r, ucol_a(classic, 0.45f), hole); return; }
+        blur_fill_hole(x, y, w, h, r, hole);             // frosted: the blurred background behind it
+        ugfx_rrect_hole(x, y, w, h, r, ucol_a(TK_WHITE, look.light ? 0.30f : 0.07f), hole);
+        ugfx_rrect_line(x, y, w, h, r, 1, ucol_a(look.rim, 0.9f));
+        if (look.light) ugfx_rrect_line(x - 1, y - 1, w + 2, h + 2, r + 1, 1, look.edge);
+        return;
+    }
     if (glass_now == UGLASS_OFF) { ugfx_rrect(x, y, w, h, r, classic); return; }
     int large = kind == USURF_PANEL || kind == USURF_ROW;
     if (large) {
-        // the classic colour, as see-through as glass-panel
+        // Glass blur on: the blurred background picture behind (as on cards: baked once, a
+        // textured rect a frame, never a copy of the screen), then the classic colour, as
+        // see-through as glass-panel, so text keeps the contrast it has today
+        if (look.glass == UGLASS_BLUR && !inside) blur_fill(x, y, w, h, r);
         ugfx_rrect(x, y, w, h, r, ucol_a(classic, (float)(look.panel >> 24) / 255.0f));
         ugfx_rrect_line(x, y, w, h, r, 1, ucol_a(look.rim, 0.5f));
         if (look.light) ugfx_rrect_line(x - 1, y - 1, w + 2, h + 2, r + 1, 1, look.edge);
@@ -1154,13 +1457,18 @@ void ugfx_image(const utex *t, float x, float y, float w, float h, ucol tint)
 
 void ugfx_image_cover(const utex *t, float x, float y, float w, float h, float src_aspect, ucol tint)
 {
+    ugfx_image_cover_at(t, x, y, w, h, src_aspect, 0.5f, 0.5f, tint);
+}
+// ax, ay: which part of the source is kept when it overflows (0 left/top, 0.5 the middle, 1 right/bottom).
+void ugfx_image_cover_at(const utex *t, float x, float y, float w, float h, float src_aspect, float ax, float ay, ucol tint)
+{
     float da = w / h;
     if (src_aspect > da) {               // source wider: crop the sides
-        float f = da / src_aspect;
-        ugfx_image_uv(t, x, y, w, h, 0.5f - f / 2, 0, 0.5f + f / 2, 1, tint);
+        float f = da / src_aspect, u0 = (1 - f) * ax;
+        ugfx_image_uv(t, x, y, w, h, u0, 0, u0 + f, 1, tint);
     } else {
-        float f = src_aspect / da;
-        ugfx_image_uv(t, x, y, w, h, 0, 0.5f - f / 2, 1, 0.5f + f / 2, tint);
+        float f = src_aspect / da, v0 = (1 - f) * ay;
+        ugfx_image_uv(t, x, y, w, h, 0, v0, 1, v0 + f, tint);
     }
 }
 

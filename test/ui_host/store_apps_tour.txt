@@ -1,0 +1,23 @@
+# Store > Apps: category shelves, store bridges (offered, not games) on a Store Bridge shelf first
+W:1800
+Z:bridges-offer
+E:dashboard.store
+W:1500
+F:1453
+K:OK
+W:900
+D:store_apps_shelves
+K:DOWN
+K:DOWN
+W:500
+D:store_apps_bridge_focus
+K:OK
+W:1200
+D:store_apps_bridge_page
+K:BACK
+W:800
+K:DOWN
+K:DOWN
+W:600
+D:store_apps_down
+N:store_apps_shelves

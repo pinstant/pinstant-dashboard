@@ -1,0 +1,28 @@
+# Two engines share one format. Switch the current game through Runs on.
+W:1800
+E:dashboard.details dev.homebrew.lunarlander
+W:500
+v:carts-provider=0
+F:714
+K:OK
+v:engine-dialog=1
+K:OK
+K:DOWN
+K:DOWN
+K:OK
+W:500
+v:engine-dialog=0
+v:carts-provider=2
+D:cart_pinned
+E:dashboard.home
+E:dashboard.details dev.homebrew.lunarlander
+W:500
+v:carts-provider=2
+F:714
+K:OK
+K:OK
+K:OK
+W:500
+v:engine-dialog=0
+v:carts-provider=0
+D:cart_auto

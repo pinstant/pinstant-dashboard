@@ -20,7 +20,11 @@ code = r"""
 #include <string.h>
 enum { UGLASS_OFF, UGLASS_SIMPLE, UGLASS_BLUR };
 enum { URING_OUTLINE, URING_SMOKE };
-static int look_glass, look_ring, used, checks;
+static int look_glass, look_ring, look_blur, used, checks;
+enum { HL_OUTLINE, HL_SMOKE };
+static int look_hl;
+static void hl_set(int style) { look_hl = style; look_ring = style == HL_SMOKE ? URING_SMOKE : URING_OUTLINE; }
+#define pf_store_read rd
 static char file[8]; static int file_len = -1, writes;
 static int rd(const char *name, char *buf, int cap) { (void)name; if (file_len < 0) return -1; memcpy(buf, file, (size_t)(file_len < cap ? file_len : cap)); return file_len; }
 static int wr(const char *name, const char *buf, int len) { if (strcmp(name, "fx_trial")) exit(2); memcpy(file, buf, (size_t)len); file_len = len; writes++; return len; }
@@ -33,7 +37,7 @@ code += r"""
 static void check(int ok, const char *why) { checks++; if (!ok) { fprintf(stderr, "FAIL: %s\n", why); exit(1); } }
 static void reset(int glass, int ring, const char *marker)
 {
-    look_glass = glass; look_ring = ring; used = 0; fx_trial = fx_trial_left = fx_tripped = fx_idle = fx_proven = 0; writes = 0;
+    look_glass = glass; hl_set(ring == URING_SMOKE ? HL_SMOKE : HL_OUTLINE); used = 0; fx_trial = fx_trial_left = fx_tripped = fx_idle = fx_proven = 0; writes = 0;
     file_len = marker ? 1 : -1; if (marker) file[0] = marker[0];
 }
 int main(void)
@@ -118,10 +122,14 @@ env = dict(os.environ, UI_HOST_STORE_LOG='1', UI_HOST_THEME='{"mode": "dark", "h
 out = subprocess.run([host, str(tmp), str(tour)], env=env, capture_output=True, text=True, check=True).stdout
 saves = [l for l in out.splitlines() if '"glass"' in l]
 # The defaults are Blurred and High, and each row wraps: Glass Blurred -> Off, Highlight
-# Outline -> Smoke ring, Effect quality High -> Balanced, then Glass back to Blurred and to Simple.
+# Outline -> Smoke ring, Effect quality High -> Balanced, then Glass back to On and Off.
 want = [('off', 'outline', 'high'), ('off', 'smoke', 'high'), ('off', 'smoke', 'balanced'),
-        ('blur', 'smoke', 'balanced'), ('simple', 'smoke', 'balanced')]
-got = [tuple(l.split('"')[i] for i in (3, 7, 11)) for l in saves]
+        ('blur', 'smoke', 'balanced'), ('off', 'smoke', 'balanced')]
+import json
+def settings(line):
+    row = json.loads("{" + line.strip().rstrip(",") + "}")
+    return row["glass"], row["highlight"], row["effects"]
+got = [settings(l) for l in saves]
 assert got == want, got
 assert 'STORE fx_trial 1' in out, 'choosing an effect must start a trial'
 assert '0 nav failure' in out
@@ -129,5 +137,5 @@ assert '0 nav failure' in out
 env['UI_HOST_THEME'] = '{"mode": "dark"}'
 out = subprocess.run([host, str(tmp), str(tour)], env=env, capture_output=True, text=True, check=True).stdout
 first = [l for l in out.splitlines() if '"glass"' in l][0]
-assert tuple(first.split('"')[i] for i in (3, 7, 11)) == ('off', 'smoke', 'high'), first   # Glass moved one step from Blurred (it wraps to Off); the ring's and the quality's defaults
+assert settings(first) == ('off', 'smoke', 'high'), first   # Glass moved one step from Blurred (it wraps to Off); the ring's and the quality's defaults
 print('look: settings rows save glass / highlight / effects (%d saves)' % len(saves))

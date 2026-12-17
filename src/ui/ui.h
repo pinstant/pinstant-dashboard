@@ -10,6 +10,7 @@
 #define UI_H
 
 #include <stdint.h>
+#include <stddef.h>
 
 enum {
     UIK_UP = 1, UIK_DOWN = 2, UIK_LEFT = 4, UIK_RIGHT = 8,
@@ -22,6 +23,8 @@ enum {
     UIK_PAGE_DOWN = 1024,
     UIK_INFO = 2048,    // details of the focused game (pad: Y; keyboard: I)
     UIK_ALT = 4096,     // the screen's extra action, e.g. a new sign-in code (pad: X; keyboard: R)
+    UIK_SCROLL_UP = 8192,    // held: scroll the active text box (pad: right stick)
+    UIK_SCROLL_DOWN = 16384,
 };
 // Storage management (Settings > Storage), set by the shell to the kernel's
 // calls (rc7 apps.manage). NULL, or a call answering UI_NOSYS, = not there
@@ -52,6 +55,18 @@ extern const ui_storage_t *ui_storage;
 // ui_launch_quit_ok(id) launches with PIN_LAUNCH_F_QUIT_OK (returns only on failure).
 #define UI_E_NOSUSPEND (-24)
 extern int (*ui_launch_quit_ok)(const char *id);
+// The dashboard stays loaded behind the games it starts (the kernel's
+// PIN_LAUNCH_F_STAY): a launch or resume call then returns 1 when the game
+// is done, with nothing of the dashboard freed in between. ui_stay is set by
+// whoever asked the kernel; ui_stay_returned() is called at once after such
+// a return (the shell reads how the game ended and starts the way back).
+extern int ui_stay;
+extern void (*ui_stay_returned)(void);
+// Settings > System, "Keep games running in the background" (dashboard.json
+// keep_games_running, off by default). ui_stay_set(on) asks the kernel (0 = done,
+// and ui_stay follows); NULL = the kernel cannot, and the row is not shown.
+extern int (*ui_stay_set)(int on);
+int ui_keep_games_running(void);
 
 // Suspended games, one snapshot per game (rc7 app_suspend_list, rc9
 // app_resume_id / app_suspend_to_card). A game held in RAM (hold Home) is
@@ -67,7 +82,11 @@ typedef struct {
     int (*resume_id)(const char *id);       // returns only on failure: UI_E_NOSUSPEND = the game in RAM can't go to the card
     int (*to_card)(void);                   // (kept for the shell; the UI has no "Save to card" since 2026-12-10) the game in RAM to the card now: 0 ok, UI_E_NOSUSPEND can't, -2 none in RAM, -3 not available, -1 other
     int (*del)(const char *id);             // delete its card snapshot (app_suspend_delete): 0 ok; NULL = not available
+    // Optional: list, from a job on a worker (a kernel worker request);
+    // UI_E_NOWORKER = not here after all (then list, on the main context).
+    int (*list_worker)(ui_susp_t *out, int max);
 } ui_susp_calls_t;
+#define UI_E_NOWORKER (-38)
 extern const ui_susp_calls_t *ui_susp_calls;
 
 // Live view (the kernel's PLV1 side table, pinstant/pin_live_view.h): the
@@ -81,14 +100,24 @@ typedef struct {
     // for cap_px). xrgb NULL = its size only. 0 ok, < 0 none (or unreadable).
     int (*still)(const char *id, uint32_t *xrgb, int cap_px, ui_still_t *out);
     // 1 = the game frozen in memory is `id` and the kernel can place its
-    // full-size picture as a display plane; the smallest rectangle it takes.
+    // full-size picture as a display plane; 2 = `id` is still running under
+    // the dashboard and the plane is its live picture; the smallest
+    // rectangle it takes. 0 = neither.
     int (*view)(const char *id, int *min_w, int *min_h);
     // Show that picture in (x, y, w, h) of the 1920x1080 screen, under this
-    // plane. w = 0 hides it. 0 ok; < 0: draw the still instead.
-    int (*place)(int x, int y, int w, int h);
+    // plane. w = 0 hides it. rest = it stays this size for now (a running
+    // game is told to render about that small); 0 = a step of an animation.
+    // 0 ok; < 0: draw the still instead.
+    int (*place)(int x, int y, int w, int h, int rest);
     // Present this plane with per-pixel alpha (so a ugfx_hole shows what is
     // under it) or opaque again. 0 ok, < 0 not available.
     int (*plane_alpha)(int on);
+    // The picture the console keeps as card art of a game without any of its
+    // own (taken at a clean quit, or its suspend still): as `still`. Shown
+    // after the manifest's art and before the placeholder. NULL = none.
+    int (*art)(const char *id, uint32_t *xrgb, int cap_px, ui_still_t *out);
+    // Resolve into the spare texture. 1 reuses the current texture.
+    int (*resolve_texture)(unsigned texture, unsigned w, unsigned h, unsigned radius, uint64_t *serial);
 } ui_live_t;
 extern const ui_live_t *ui_live;
 // The shell was started straight after `id` was frozen or suspended (hold
@@ -97,6 +126,8 @@ extern const ui_live_t *ui_live;
 void ui_live_returned(const char *id);
 // 1 while a morph runs (input is ignored then).
 int ui_live_morphing(void);
+// A line for the console's log (may be 0): how a morph went.
+extern void (*ui_log_hook)(const char *line);
 
 // Cloud suspends (libpinshell pin_shell_cloud.h, agent A). Snapshots go up
 // on their own; the dashboard shows a conflict (the same game suspended here
@@ -144,6 +175,12 @@ typedef struct {
     const char *(*name)(void);                              // this console's name in the cloud
     int  (*set_name)(const char *name);                     // 0 kept (on the card)
     void (*set_auto)(int on);                               // background upload of new snapshots (the dashboard keeps the choice)
+    // A lazy shell: the card's snapshots (what conflicts reads) are read on a
+    // worker. rescan asks for a read (1; 0 = not lazy: conflicts reads the
+    // card itself); scan_gen moves when one has come in, and conflicts then
+    // answers from memory.
+    int  (*rescan)(void);
+    unsigned (*scan_gen)(void);
 } ui_cloud_t;
 extern const ui_cloud_t *ui_cloud;
 
@@ -151,6 +188,26 @@ extern const ui_cloud_t *ui_cloud;
 // max, 47 chars) and one decoded as 0xAARRGGBB, malloc'd (ui frees it).
 extern int (*ui_bg_list)(char (*names)[48], int max);
 extern uint32_t *(*ui_bg_load)(const char *name, int *w, int *h);
+// When an installed game was installed or last updated (unix seconds; its
+// manifest's write time on the card), 0 unknown. Home's New and updated.
+extern long long (*ui_app_time)(const char *id);
+// Microapp tabs (7.2). An app's manifest may give it a dashboard tab of its
+// own, shared with the other apps that name the same tab id, and may leave
+// the Apps tab:   "tab": {"id": "media", "title": "Media", "icon": "play"},
+//                 "hide_from_apps": true
+// A mini-dash-only manifest may set hide_from_apps even when returning 0.
+// ui_app_tab(id, out): 1 = the installed app asks for a tab (out filled),
+// 0 = it doesn't (or there is no such app), < 0 = its manifest can't be read.
+// NULL (older shells, the kernel's fallback): no app tabs, as before.
+typedef struct { char id[24], title[24], icon[16]; int hide_from_apps; } ui_app_tab_t;
+extern int (*ui_app_tab)(const char *app_id, ui_app_tab_t *out);
+// A manifest's JSON text -> its tab (pure; the hooks above use it). 1 = a
+// valid "tab", 0 = none or invalid (then hide_from_apps is ignored too).
+int ui_app_tab_parse(const char *json, size_t len, ui_app_tab_t *out);
+// The default picture, built into the dashboard (ui_bg_builtin.c): ui_bg_load
+// gets this name for it, and it is first in the Theme's pictures.
+#define UI_BG_BUILTIN "builtin:night-city"
+const unsigned char *ui_bg_builtin(size_t *len);
 
 // Settings > Theme > From your phone (PLATFORM_PLAN 7c): the shell runs the
 // store's console-upload session (device token, long-poll, download, sha256
@@ -172,11 +229,49 @@ typedef struct {
 } ui_phone_upload_t;
 extern const ui_phone_upload_t *ui_phone_upload;
 
-// Settings > Screen saver (docs/screensavers.md): the shell's
+// Settings > Shaders (docs/screensavers.md): the shell's
 // screensaver_run (run one now; returns when it is woken; <0 = failed) and
 // screensaver_inhibit (1 = none while a code or a job is on screen). NULL =
 // not available (no Preview button).
+/* NULL id releases the backend after the last frame has been submitted. */
+extern int (*ui_shader_frame)(const char *id, unsigned texture, float *u, float *v);
 extern int (*ui_saver_preview)(const char *id);
+// Settings > Performance (kernel docs/performance.md): the kernel's clocks,
+// temperature and clock governor (pin_sys_info's OS 7.2 fields). 0 = filled.
+typedef struct {
+    int ok;                                   // the kernel reports them
+    unsigned arm_mhz, v3d_mhz;                // measured
+    int temp_mc;
+    unsigned throttled;                       // get_throttled bits
+    int mode, state;                          // governor: 0 off 1 protection 2 optimal; state 0 off 1 max 2 idle 3 recover 4 warm 5 hot 6 protect
+    unsigned arm_target, v3d_target, arm_min, arm_max, v3d_min, v3d_max;
+    unsigned arm_ceil, v3d_ceil, ov;          // this boot's limits
+    int cpu_pct, gpu_pct;                     // -1 = not known
+    unsigned flags;                           // UI_PERF_F_*
+} ui_perf_t;
+#define UI_PERF_F_REBOOT   (1u << 0)
+#define UI_PERF_F_ARMED    (1u << 1)
+#define UI_PERF_F_TRIAL    (1u << 2)
+#define UI_PERF_F_FAILED   (1u << 3)
+#define UI_PERF_F_REVERTED (1u << 4)
+#define UI_PERF_F_PROVED   (1u << 5)
+#define UI_PERF_F_NOCFG    (1u << 6)
+extern int (*ui_perf_status)(ui_perf_t *o);
+extern void (*ui_sys_restart)(void);          // restart the console (an armed overclock trial runs on it)
+
+// Settings > Network: the network is set up in the OS mini-dash, not here.
+// ui_open_net_settings opens it at its Wi-Fi page (sys_open_page
+// PIN_SYSPAGE_WIFI; Back there comes back to us): 0 = opening (we are paused
+// from the next frame), < 0 = failed. ui_net_link: the link as net_info has
+// it (rc6), for the read-only panel: 0 = filled. NULL = not available.
+typedef struct {
+    int  wifi;                                // 1 = the default interface is Wi-Fi
+    char ssid[33];
+    int  rssi_dbm;                            // 0 = unknown
+    int  channel;                             // 0 = unknown (1..14: 2.4 GHz, 32+: 5 GHz)
+} ui_net_link_t;
+extern int (*ui_open_net_settings)(void);
+extern int (*ui_net_link)(ui_net_link_t *out);
 
 // Web store "Install on" / "Play on" (PLATFORM_PLAN 7b). The shell runs the
 // store side (device token, long-poll, signature + expiry checks, hello) and
@@ -194,11 +289,13 @@ extern const ui_web_t *ui_web;
 // The kernel's launch check (app_launch with PIN_LAUNCH_F_CHECK): what a
 // launch of id would return, without launching (0 = it would go ahead).
 // NULL = not available (the web launch then reports "launched" first).
+extern int (*ui_duo_launch)(const char *id, int alternate);
+extern int (*ui_duo_ready)(void);
 extern int (*ui_launch_check)(const char *id);
 extern void (*ui_saver_inhibit)(int on);
 
 // Button hints follow the input used last (ui_input_t.pad_last).
-enum { UI_PAD_XBOX = 0, UI_PAD_NINTENDO = 1, UI_PAD_PLAYSTATION = 2 };
+enum { UI_PAD_XBOX = 0, UI_PAD_NINTENDO = 1, UI_PAD_PLAYSTATION = 2, UI_PAD_GENERIC = 3 };   // = PIN_HINT_FAMILY_*
 
 typedef struct {
     unsigned held;               // UIK_* currently held
@@ -220,6 +317,10 @@ typedef struct {
     // state (1920x1080) for hover and clicks and draws none of its own.
     int pointer_os;              // 1 = the fields below are the OS pointer
     int pointer_x, pointer_y, pointer_visible;
+    int pad_swapped;             // that pad's face buttons are swapped (Nintendo layout): A is the east button
+    // Optional firmware text stream, consumed only while editing. ASCII,
+    // Backspace, Enter, Escape and Tab. Backends supplying HID leave it NULL.
+    const char *text;
 } ui_input_t;
 
 int  ui_init(int w, int h);      // 0 = ok (GPU up)
@@ -244,7 +345,15 @@ extern const struct ui_auto_games_api *ui_auto_games;
 
 // Platform hooks (set by the glue; NULL = not available).
 extern uint64_t (*ui_clock_us)(void);       // monotonic microseconds
-extern void (*ui_quake_hook)(void);         // start the built-in Quake (no return)
+// The OS on-screen keyboard (OSK1, pin_osk.h; NULL = none): a text field
+// activated with a pad opens it over the dashboard. open: kind UI_OSK_*
+// (= PIN_OSK_*), the title, the text so far, max characters; 0 = up.
+// poll: 1 = news (type UI_OSK_EV_*, the whole text copied), 0 = none.
+enum { UI_OSK_TEXT = 0, UI_OSK_SEARCH = 1, UI_OSK_URL = 3 };
+enum { UI_OSK_EV_EDIT = 1, UI_OSK_EV_DONE, UI_OSK_EV_CANCEL, UI_OSK_EV_KEYBOARD };
+extern int (*ui_osk_open)(int kind, const char *title, const char *text, int max_len);
+extern int (*ui_osk_poll)(int *type, char *text, int cap);
+extern void (*ui_osk_close)(void);
 // Dashboard settings kept between starts (a small JSON file in the shell's
 // config folder): bytes read / -1, and 0 / -1. NULL: not kept.
 extern int (*ui_store_read)(const char *name, char *buf, int cap);
@@ -265,11 +374,16 @@ void ui_test_list(int *count, int *rows, int *gets, int *cur, float *scroll);   
 void ui_test_list_state(int s);   // the Storage list shown as: 0 it is, 1 loading, 2 empty, 3 error
 void ui_test_set_focus(int id);                       // move the focus (no other effect)
 void ui_test_set_look(int glass, int smoke, int quality);   // glass 0 off / 1 simple / 2 blur; ring; 1 = High (not saved)
+void ui_test_set_glass_blur(int pct);                      // Glass blur 0..100 (not saved)
 void ui_test_hide_focus(int on);                      // leave the focus ring / outline out (test/ui_host ring audit)
 int  ui_test_set_highlight(int smoke);                // Highlight: outline (0) or smoke ring; returns what it was (not saved)
 int  ui_test_pointer(float *x, float *y);              // 1 = the pointer is shown; where it is
 void ui_test_pointer_warp(float x, float y);           // put the pointer there (a deliberate move: awake, hover outline; never the focus)
 int  ui_test_pointer_hover(void);                      // the item with the hover outline (0 = none)
 int  ui_test_item_rect(int id, float r[4]);           // last frame's rect of item id (-1: not drawn)
+// Microapp tabs: how many app tabs show (titles in order, '|'-separated, into
+// names), the tab pill's x and width and the status' left edge last frame.
+int  ui_test_tabs(char *names, int cap, float bar[3]);
+int  ui_test_apps_tab_has(const char *id);            // the Apps tab drew the app's card last time it was drawn
 
 #endif

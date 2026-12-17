@@ -1,0 +1,27 @@
+# Run with PINSTANT_UI_MOCK_CARTS=1 PINSTANT_UI_LARGE_LIBRARY=30
+E:dashboard.home
+W:1200
+v:art-blur=1
+E:dashboard.emulated
+W:600
+F:2601
+W:600
+v:art-blur=1
+D:glass_system
+K:DOWN
+W:600
+v:art-blur=1
+D:glass_cart
+E:dashboard.games
+W:600
+K:DOWN
+W:600
+v:art-blur=1
+E:dashboard.store
+W:600
+F:400
+W:600
+v:art-blur=1
+E:dashboard.settings.theme
+W:600
+v:art-blur=0

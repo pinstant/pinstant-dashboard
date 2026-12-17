@@ -1,0 +1,39 @@
+# Home: each game is one glass card (art and text) with its engine's
+# wordmark; Games/Carts keep the panel behind the text and no badges (the
+# Carts headings already carry the wordmark); the detail page has one.
+# Run with PINSTANT_UI_LARGE_LIBRARY=1000 to time a big Games tab
+# (t: prints ms per frame with and without the panels).
+W:1800
+Z:1,0
+v:card-panels>0
+v:cart-badges>0
+D:game_cards_home
+K:TAB
+K:RIGHT
+W:800
+Z:0,1
+v:card-panels>0
+v:cart-badges=0
+D:game_cards_games
+K:DOWN
+W:300
+t:games-on-a,240
+t:games-off-a,240,cards-off
+t:games-on-b,240
+t:games-off-b,240,cards-off
+K:TNEXT
+W:1500
+Z:1,2
+v:card-panels>0
+v:cart-badges=0
+D:game_cards_carts
+K:DOWN
+W:400
+H:0C
+W:900
+P:1
+v:cart-badges=1
+D:game_cards_detail
+K:BACK
+W:400
+S:end

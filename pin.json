@@ -3,8 +3,8 @@
   "manifest": {
     "id": "org.pinstant.dashboard",
     "title": "Pinstant Dashboard",
-    "version": 30,
-    "version_name": "2026.12.11b",
+    "version": 51,
+    "version_name": "33.1.0",
     "creator": {
       "id": "pinstant",
       "name": "Pinstant"
@@ -63,37 +63,28 @@
   },
   "build": {
     "sources": [
-      "src/*.c",
-      "src/ui/ui.c",
-      "src/ui/ui_gfx.c",
-      "src/ui/ui_atlas.c",
-      "src/ui/ui_logos.c",
-      "src/ui/ui_qr.c"
-    ],
-    "include": [
-      "src",
-      "src/ui"
+      "main.c"
     ],
     "libs": [
       "pgl",
+      "pinvulkan",
       "pinshell",
       "pinhttp",
       "pinsys"
     ],
-    "defines": [
-      "DASH_VERSION=\"29\""
-    ],
     "cflags": [
+      "-O2",
       "-Wall",
       "-Wno-unused-function",
       "-Wno-unused-parameter"
     ],
     "stack_size": 1048576,
-    "data": [],
-    "licenses": [
-      "LICENSE",
-      "src/ui/fonts/OFL.txt"
-    ]
+    "data": []
   },
-  "sdk_min": "1.0.0-rc17"
+  "sdk_min": "1.0.0-rc18",
+  "dependencies": {
+    "pindash": {
+      "path": "."
+    }
+  }
 }

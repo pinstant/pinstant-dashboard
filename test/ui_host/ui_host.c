@@ -46,12 +46,15 @@ static uint64_t host_us(void)
 }
 
 void ui_mock_storage_install(void);
-static int cur_pad, cur_style;           // J: the input used last
+static int cur_pad, cur_style, cur_swap; // J: the input used last (and whether its face buttons are swapped)
 static int m_dx, m_dy, m_wheel, m_pan;    // mouse input for the next frame
 static unsigned m_down, m_held;
+void ui_mock_live_tick(void);
 static void frame(unsigned held, const unsigned char *hid, int step_ms)
 {
+    ui_mock_live_tick();                                    // a game running under the dashboard draws on
     ui_input_t in = { held, hid, 0, 0, cur_pad, cur_style, m_dx, m_dy, m_down, m_held, m_wheel, m_pan };
+    in.pad_swapped = cur_swap;
     m_dx = m_dy = m_wheel = m_pan = 0;
     m_down = 0;
     now += step_ms;
@@ -69,6 +72,12 @@ static void settle(int ms)
 // plane is presented with per-pixel alpha, the game's 1920x1080 frame scaled
 // into the placed rectangle (black elsewhere) shows through.
 void ui_mock_live(int mode);
+void ui_mock_stay(int on);
+void ui_mock_live_tick(void);
+void ui_mock_live_end(void);
+int ui_mock_live_rest(int wh[2]);
+int ui_test_live_run(int r[4], int *frames);
+static int live_running;
 void ui_mock_live_frame(const char *id, uint32_t *xrgb, int w, int h);
 int ui_mock_live_under(int rect[4], const char **id);
 int ui_test_morph(float r[4], float *k, int *view);
@@ -98,6 +107,7 @@ enum { ST_CATS = 10 };
 extern double pgl_soft_last_px[ST_CATS][3], pgl_soft_last_ms[ST_CATS][3];
 extern int pgl_soft_last_copies;
 extern double pgl_soft_last_hidden_px, pgl_soft_last_hidden_ms;
+extern double pgl_soft_last_hidden_cat[ST_CATS];
 static void stats(const char *name)
 {
     static const char *cn[ST_CATS] = { "other", "hero_art", "tile_art", "scrims", "fills", "shadows", "text_icons", "glass", "ring", "copies" };
@@ -111,6 +121,8 @@ static void stats(const char *name)
     }
     printf(" bar=%.3fMpx/%.2fms hints=%.3fMpx/%.2fms copies_n=%d hidden=%.3fMpx/%.2fms total=%.3fMpx overdraw=%.2f predicted_gpu_ms=%.2f\n",
            bar_px * 1e-6, bar_ms, hint_px * 1e-6, hint_ms, pgl_soft_last_copies, pgl_soft_last_hidden_px * 1e-6, pgl_soft_last_hidden_ms, px * 1e-6, px / ((double)last_w * last_h), ms);
+    { extern double pgl_soft_hidden_grid[ST_CATS][18][8]; for (int c = 0; c < ST_CATS; c++) { double t = 0; for (int y = 0; y < 18; y++) for (int x = 0; x < 8; x++) t += pgl_soft_hidden_grid[c][y][x]; if (t < 1e5) continue; printf("  grid %s (rows of 60px, cols of 240px, kpx):\n", cn[c]); for (int y = 0; y < 18; y++) { printf("   y%4d", y * 60); for (int x = 0; x < 8; x++) printf(" %4.0f", pgl_soft_hidden_grid[c][y][x] / 1000); printf("\n"); } } memset(pgl_soft_hidden_grid, 0, sizeof pgl_soft_hidden_grid); }
+    printf("  hidden by drawer:"); for (int c = 0; c < ST_CATS; c++) if (pgl_soft_last_hidden_cat[c] > 0.05) printf(" %s=%.2fms", cn[c], pgl_soft_last_hidden_cat[c]); printf("\n");
 }
 static void dump(const char *name)
 {
@@ -122,8 +134,8 @@ static void dump(const char *name)
     int rect[4];
     const char *gid = 0;
     int under = ui_mock_live_under(rect, &gid);
-    if (under && !game_frame) {
-        game_frame = malloc(1920 * 1080 * 4);
+    if (under && (!game_frame || live_running)) {           // a running game: its newest frame each time
+        if (!game_frame) game_frame = malloc(1920 * 1080 * 4);
         ui_mock_live_frame(gid, game_frame, 1920, 1080);
     }
     if (under == 2) rect[2] = rect[3] = 0;                  // alpha plane, nothing placed: black shows through
@@ -209,6 +221,8 @@ static unsigned key_bit(const char *k)
     if (!strcmp(k, "TNEXT")) return UIK_TAB_NEXT;   // RB / Ctrl+Tab
     if (!strcmp(k, "PGUP")) return UIK_PAGE_UP;     // LT / PgUp
     if (!strcmp(k, "PGDN")) return UIK_PAGE_DOWN;   // RT / PgDn
+    if (!strcmp(k, "RSUP")) return UIK_SCROLL_UP;   // right stick (one frame of it)
+    if (!strcmp(k, "RSDN")) return UIK_SCROLL_DOWN;
     return 0;
 }
 
@@ -443,6 +457,15 @@ static void navcheck(const char *name)
 
 /* Direct debug commands exercise production navigation, with zero synthetic input. */
 static void debug_check(int ok,const char *name){printf("DEBUG %s %s\n",ok?"PASS":"FAIL",name);if(!ok)failures++;}
+static int duo_calls, duo_choice;
+static char duo_game[65];
+static int mock_duo(const char *id, int alternate)
+{
+    duo_calls++;
+    duo_choice = alternate;
+    snprintf(duo_game, sizeof duo_game, "%s", id);
+    return 0;
+}
 static void debug_suite(const char *mode)
 {
     extern void ui_test_debug_state(int *,char[65]);
@@ -457,6 +480,65 @@ static void debug_suite(const char *mode)
         debug_check(ui_debug_navigate(0,0)==-2&&ui_debug_navigate("unknown",0)==-2&&ui_debug_navigate("dashboard.settings.nope",0)==-2&&ui_debug_navigate("dashboard.home","bad")==-2,"invalid route/id misuse");
         debug_check(ui_debug_navigate("app",0)==-2&&ui_debug_navigate("app","../bad")==-2&&ui_debug_navigate("app","not.installed")==-4,"invalid/missing launch id");
         debug_check(ui_debug_navigate("app","dev.retro.nesbox")==-38,"engine launch unsupported");
+    }else if(!strcmp(mode,"duo")){
+        const char *game = "com.idsoftware.quake";
+        ui_duo_launch = mock_duo;
+        float rect[4];
+        extern void ui_test_store_page(const char *);
+        ui_debug_navigate("dashboard.home", 0); settle(400);
+        ui_test_set_focus(1001); settle(300);
+        debug_check(ui_test_item_rect(15, rect) < 0, "solo game has no Duo button");
+        key(UIK_ALT); ui_test_info(&t);
+        debug_check(!t.dlg, "solo tile ignores Duo shortcut");
+        ui_test_set_focus(1000); settle(500);
+        debug_check(!ui_test_item_rect(15, rect), "Home shows Play Duo for the selected game");
+        dump("duo_home");
+        key(UIK_ALT); ui_test_info(&t);
+        debug_check(t.dlg && !duo_calls, "shelf X opens picker");
+        key(UIK_BACK);
+        ui_test_set_focus(10); settle(200); key(UIK_RIGHT); ui_test_info(&t);
+        debug_check(t.focus == 15, "Home places Play Duo before Details");
+        key(UIK_OK); ui_test_info(&t);
+        debug_check(t.dlg && !duo_calls, "Home button opens picker");
+        key(UIK_BACK);
+        ui_debug_navigate("dashboard.games", 0); settle(400);
+        ui_test_set_focus(1200); settle(300);
+        dump("duo_games");
+        press_hid(0x15); settle(200); ui_test_info(&t);
+        debug_check(t.dlg && !duo_calls, "Games R opens picker");
+        key(UIK_BACK);
+        ui_debug_navigate("dashboard.emulated", 0); settle(500);
+        ui_test_set_focus(1205); settle(300);
+        key(UIK_ALT); ui_test_info(&t);
+        debug_check(t.dlg && !duo_calls, "cart X opens picker for an engine-run game");
+        key(UIK_BACK);
+        ui_debug_navigate("dashboard.store", 0); settle(500);
+        ui_test_store_page(game);
+        for (int wait = 0; wait < 20 && ui_test_item_rect(729, rect); wait++) settle(100);
+        settle(200);
+        debug_check(!ui_test_item_rect(729, rect), "Store shows Play Duo for installed game");
+        dump("duo_store");
+        ui_test_set_focus(729); settle(200); key(UIK_OK); ui_test_info(&t);
+        debug_check(t.dlg && !duo_calls, "Store button opens picker");
+        key(UIK_BACK);
+        for (int i = 0; i < 3; i++) {
+            debug_check(ui_debug_navigate("dashboard.details", game) == 0, "open Duo-capable title");
+            settle(300);
+            key(UIK_RIGHT);
+            ui_test_info(&t);
+            debug_check(t.focus == 719, "Play Duo next to Play");
+            key(UIK_OK);
+            ui_test_info(&t);
+            debug_check(t.dlg && duo_calls == (i == 2), "mode picker opens before launch");
+            for (int j = 0; j < i; j++) key(UIK_RIGHT);
+            key(UIK_OK);
+            ui_test_info(&t);
+            debug_check(!t.dlg && duo_calls == i && (!i || (duo_choice == i - 1 && !strcmp(duo_game, game))),
+                        i == 0 ? "cancel" : i == 1 ? "co-op" : "deathmatch");
+        }
+        debug_check(ui_debug_navigate("app",game)==0, "normal launch");
+        ui_mock_debug_calls(&launch,&resume,&quit,id);
+        debug_check(duo_calls==2 && launch==1 && !strcmp(id,game), "ordinary Play stays solo");
     }else if(!strcmp(mode,"details")){
         debug_check(ui_debug_navigate("dashboard.details","com.idsoftware.quake")==0,"game details accepted");settle(200);ui_test_info(&t);ui_test_debug_state(&section,id);debug_check(t.screen==1&&t.page_type==1&&!strcmp(id,"com.idsoftware.quake"),"exact installed game page/id");
         // engines and apps have a page of their own (page type 11, PG_ITEM), not the Storage dialog
@@ -482,7 +564,7 @@ static void debug_suite(const char *mode)
 // UI_HOST_THEME='{"mode": "light", "glass": "simple", ...}': the console's
 // theme.json for this run, read and written through the UI's own store hooks
 // (what Settings > Theme saves on a console). Other files are kept in memory.
-static struct { char name[32], data[1024]; int len; } host_files[8];
+static struct { char name[32], data[9216]; int len; } host_files[8];
 static int host_nfiles;
 static int host_store_read(const char *name, char *buf, int cap)
 {
@@ -506,11 +588,28 @@ static int host_store_write(const char *name, const char *buf, int len)
     return len;
 }
 
+// Settings > Network: the mini-dash request (sys_open_page Wi-Fi) and the link
+// net_info reports. x:wifi | x:wired | x:none  the link;  x:=<n>  assert the
+// requests so far (the OS opens its page over us; here nothing pauses);
+// x:offline | x:online  the mock shell's network state.
+static int host_net_opens, host_net_mode = 1;
+static int host_open_net(void) { host_net_opens++; printf("NETPAGE request %d\n", host_net_opens); return 0; }
+static int host_net_link(ui_net_link_t *o)
+{
+    if (host_net_mode < 0) return -1;
+    memset(o, 0, sizeof *o);
+    o->wifi = host_net_mode == 1;
+    if (o->wifi) { snprintf(o->ssid, sizeof o->ssid, "Johnston Home"); o->rssi_dbm = -58; o->channel = 36; }
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     outdir = argc > 1 ? argv[1] : ".";
     ui_clock_us = host_us;
     ui_mock_storage_install();               // Settings > Storage against the mock
+    ui_open_net_settings = host_open_net;
+    ui_net_link = host_net_link;
     if (getenv("UI_HOST_AUTO_GAMES")) {
         ui_auto_games = &auto_host_api; ui_store_read = auto_host_read; ui_store_write = auto_host_write;
     }
@@ -521,7 +620,13 @@ int main(int argc, char **argv)
         if (cn) host_store_write("fx_trial", cn, (int)strlen(cn));
     }
     if (getenv("UI_HOST_NOCUTS")) { extern void ugfx_test_cuts(int); ugfx_test_cuts(0); }
+#ifdef TEST_MINIMAL_DASH
+    extern const struct pin_dash_layout minimal_layout;
+    extern void pin_dashboard_set_layout(const struct pin_dash_layout *);
+    pin_dashboard_set_layout(&minimal_layout);
+#endif
     if (ui_init(1920, 1080)) { printf("ui_init failed\n"); return 1; }
+    { extern int ui_stay; if (getenv("UI_HOST_STAY")) ui_stay = 1; }   // resident: launches return without a suspend/resume
     const char *steps_buf[512];
     const char **steps = tour;
     if (argc > 2) {
@@ -566,11 +671,14 @@ int main(int argc, char **argv)
             settle(600);
         }
         else if (s[0] == 'a') { // a:<item id>,<cards|covers>: actual rendered geometry + shared control.
+            // the card's art (its focusable is the whole glass card, art and text: 12-11)
+            extern int ui_test_card_art(int id, float r[4]);
             float r[4] = {0}, control[4]; int id = atoi(s + 2);
             const char *mode = strchr(s + 2, ',');
             int covers = mode && !strcmp(mode + 1, "covers");
             float ratio = covers ? 1.5f : 9.0f / 16;
-            int ok = !ui_test_item_rect(id, r) && !ui_test_item_rect(69, control) &&
+            ui_test_card_art(id, r); frame(0, hid_rep, 16); frames++;
+            int ok = !ui_test_card_art(id, r) && !ui_test_item_rect(69, control) &&
                 r[2] > 0 && r[3] / r[2] > ratio - 0.001f && r[3] / r[2] < ratio + 0.001f;
             printf("COLLECTION %s: %s (%.1f x %.1f)\n", s + 2, ok ? "PASS" : "FAIL", r[2], r[3]);
             if (!ok) failures++;
@@ -599,10 +707,12 @@ int main(int argc, char **argv)
                 ui_test_info_t ti;ui_test_info(&ti);
                 int got=v[0]=='p'?ti.npages:ui_test_toasts(),ok=got==atoi(strchr(v,'=')+1);
                 printf("SIDELOAD %s: %s (%d)\n",v,ok?"PASS":"FAIL",got);if(!ok)failures++;}
-            else if(!strcmp(v,"scan-mark")||!strncmp(v,"scans<=",7)||!strncmp(v,"scans>=",7)){   // card reads by the UI since the mark
-                extern void ui_mock_scans(int *,int *);
-                static int m0,m1;int a0,a1;ui_mock_scans(&a0,&a1);
-                if(v[4]=='-'){m0=a0;m1=a1;}
+            else if(!strcmp(v,"scan-mark")||!strncmp(v,"scans<=",7)||!strncmp(v,"scans>=",7)||!strcmp(v,"on-worker")){   // card reads by the UI since the mark
+                extern void ui_mock_scans(int *,int *);extern void ui_mock_worker_reads(int *);
+                static int m0,m1,mw;int a0,a1,aw;ui_mock_scans(&a0,&a1);ui_mock_worker_reads(&aw);
+                if(v[4]=='-'){m0=a0;m1=a1;mw=aw;}
+                else if(v[0]=='o'){int ok=a0-m0==0&&a1-m1==0&&aw-mw>=2;   // both lists read again, by a worker, none in a frame
+                    printf("SIDELOAD %s: %s (in a frame: suspended %d conflicts %d; on a worker %d)\n",v,ok?"PASS":"FAIL",a0-m0,a1-m1,aw-mw);if(!ok)failures++;}
                 else{int lim=atoi(v+7),ok=v[5]=='<'?a0-m0<=lim&&a1-m1<=lim:a0-m0>=lim;   // >=: the suspended list was read again
                     printf("SIDELOAD %s: %s (suspended list %d, conflicts %d)\n",v,ok?"PASS":"FAIL",a0-m0,a1-m1);if(!ok)failures++;}
             }
@@ -638,18 +748,68 @@ int main(int argc, char **argv)
                 printf("AUTO %s: %s\n", v, ok ? "PASS" : "FAIL"); if (!ok) failures++;
             }
         }
+        else if (s[0] == 'v') {             // v:<name><=|>><n>  a value of the UI: store-items, tb-boxes, tb-active, tb-scroll,
+            extern int ui_test_store_type(int), ui_test_textbox(int), ui_test_cart_section(int), ui_test_cart_check(int), ui_test_cards(int);   // cart-sections, cart-sorted, jump-dialog, jump-focus
+            char nm[32]; int i = 0;
+            const char *p = s + 2;
+            while (*p && *p != '=' && *p != '>' && *p != '<' && i < 31) nm[i++] = *p++;
+            nm[i] = 0;
+            char op = *p ? *p++ : '=';
+            int want = atoi(p), got = -999;
+            if (!strcmp(nm, "store-items")) got = ui_test_store_type(-1);
+            else if (!strcmp(nm, "tb-boxes")) got = ui_test_textbox(0);
+            else if (!strcmp(nm, "tb-active")) got = ui_test_textbox(1) != 0;
+            else if (!strcmp(nm, "tb-scroll")) got = ui_test_textbox(2);
+            else if (!strcmp(nm, "art-blur")) { extern int ugfx_test_art_blur(void); got = ugfx_test_art_blur(); }
+            else if (!strcmp(nm, "blur-pct")) { extern int ui_test_blur_pct(void); got = ui_test_blur_pct(); }
+            else if (!strcmp(nm, "card-panels")) got = ui_test_cards(0);
+            else if (!strcmp(nm, "cart-badges")) got = ui_test_cards(1);
+            else if (!strcmp(nm, "cart-sections")) got = ui_test_cart_section(-1);
+            else if (!strcmp(nm, "cart-sorted")) got = ui_test_cart_check(0);
+            else if (!strcmp(nm, "jump-dialog")) got = ui_test_cart_check(1);
+            else if (!strcmp(nm, "jump-focus")) got = ui_test_cart_check(2);
+            else if (!strncmp(nm, "carts-", 6) || !strncmp(nm, "sys-", 4) || !strcmp(nm, "engine-dialog")) {   // the Carts rows and a system's page
+                extern int ui_test_carts(int);
+                static const char *cn[] = { "carts-rows", "carts-row", "sys-shown", "sys-all", "sys-sort", "sys-filter", "sys-first", "sys-sorted", "engine-dialog", "sys-engine", "sys-first-focused", "carts-on-cart", "carts-provider", 0 };
+                for (int q = 0; cn[q]; q++) if (!strcmp(nm, cn[q])) got = ui_test_carts(q);
+            }
+            int ok = op == '>' ? got > want : op == '<' ? got < want : got == want;
+            printf("VALUE %s: %s (%d)\n", s + 2, ok ? "PASS" : "FAIL", got);
+            if (!ok) failures++;
+        }
+        else if (s[0] == 't') {             // t:<label>,<frames>[,cards-off]  time frames scrolling down then up (ms per frame)
+            extern int ui_test_cards(int);
+            int nf = strchr(s, ',') ? atoi(strchr(s, ',') + 1) : 120;
+            if (strstr(s, ",cards-off")) ui_test_cards(3);
+            uint64_t t0 = host_us();
+            for (int k = 0; k < nf; k++) frame(k < nf / 2 ? UIK_DOWN : UIK_UP, hid_rep, 16);
+            uint64_t t1 = host_us();
+            ui_test_cards(2);
+            printf("FRAME TIME %s: %.2f ms per frame (%d frames)\n", s + 2, (t1 - t0) / 1000.0 / nf, nf);
+            frames += nf;
+        }
+        else if (s[0] == 'x') {             // x:wifi | x:wired | x:none  the link;  x:=<n>  mini-dash requests so far
+            if (s[2] == '=') {
+                int ok = host_net_opens == atoi(s + 3);
+                printf("NETPAGE %s: %d request(s) (want %s)\n", ok ? "PASS" : "FAIL", host_net_opens, s + 3);
+                if (!ok) failures++;
+            } else if (!strcmp(s + 2, "offline") || !strcmp(s + 2, "online")) {
+                extern int ui_mock_net_state;
+                ui_mock_net_state = s[3] == 'f' ? PIN_NET_NO_LINK : PIN_NET_ONLINE;
+            } else host_net_mode = !strcmp(s + 2, "wifi") ? 1 : !strcmp(s + 2, "wired") ? 0 : -1;
+        }
         else if (s[0] == 'D') dump(s + 2);
         else if (s[0] == 'S') state(s + 2);
         else if (s[0] == 'N') navcheck(s + 2);
-        else if (s[0] == 'V') {             // V:native | V:emulated: classify every rendered game from backend metadata
-            int want = !strcmp(s + 2, "emulated"), count = 0, ok = 1;
+        else if (s[0] == 'V') {             // V:native | V:carts (V:emulated): classify every rendered game from backend metadata
+            int want = !strcmp(s + 2, "emulated") || !strcmp(s + 2, "carts"), count = 0, ok = 1;
             char previous[33] = "", completed[32][33]; int ncompleted = 0;
             for (int j = 0, id, zone, lr; ui_test_item(j, &id, &zone, &lr) == 0; j++) {
                 int app = ui_test_game_app(id);
                 if (app < 0 || zone != 1) continue;
                 struct pin_app_info game;
                 if (pin_shell_app_get(app, &game)) { ok = 0; continue; }
-                int emu = pin_shell_app_has_tag(app, "emulated");
+                int emu = game.format[0] != 0;      // Carts: needs an engine, any format
                 if (emu != want) { printf("GAME FILTER FAIL: %s in %s\n", game.id, s + 2); ok = 0; }
                 if (want && strcmp(previous, game.format)) {
                     for (int k = 0; k < ncompleted; k++) if (!strcmp(completed[k], game.format)) ok = 0;
@@ -692,8 +852,9 @@ int main(int argc, char **argv)
             snprintf(lab, sizeof lab, "%s", s + 2);
             char *c = strchr(lab, ',');
             if (c) *c = 0;
-            for (const char *p = strchr(s + 2, ','); p && k < 4; p = strchr(p + 1, ',')) a[k++] = atoi(p + 1);
             ui_test_list(&cnt, &rows, &gets, &cur, &sc);
+            for (const char *p = strchr(s + 2, ','); p && k < 4; p = strchr(p + 1, ','))
+                a[k++] = !strncmp(p + 1, "last", 4) ? cnt - 1 : atoi(p + 1);
             uint64_t t0 = host_us();
             for (int i = 0; i < 20; i++) frame(0, hid_rep, 16);
             double ms = (host_us() - t0) / 20000.0;
@@ -723,9 +884,11 @@ int main(int argc, char **argv)
             }
         }
         else if (s[0] == 'l') {                         // l:<glass 0|1|2>,<smoke 0|1>,<high 0|1>  the look (not saved)
-            int g = atoi(s + 2), sm = 1, q = 0;
-            sscanf(s + 2, "%d,%d,%d", &g, &sm, &q);
-            ui_test_set_look(g, sm, q); settle(400);
+            int g = atoi(s + 2), sm = 1, q = 0, bp = -1;     // [,<glass blur %>]
+            sscanf(s + 2, "%d,%d,%d,%d", &g, &sm, &q, &bp);
+            ui_test_set_look(g, sm, q);
+            if (bp >= 0) ui_test_set_glass_blur(bp);
+            settle(400);
         }
         else if (s[0] == 'Q') {             // Q:<name> print (and reset) the mock's UI sound counts
             extern int ui_mock_sounds[8];
@@ -735,9 +898,11 @@ int main(int argc, char **argv)
             printf("\n");
             memset(ui_mock_sounds, 0, sizeof ui_mock_sounds);
         }
-        else if (s[0] == 'J') {             // J:keys | J:pad | J:nintendo | J:playstation  (the input used last)
+        else if (s[0] == 'J') {             // J:keys | J:pad | J:nintendo | J:nintendo-xbox | J:playstation | J:generic  (the input used last)
             cur_pad = strcmp(s + 2, "keys") != 0;
-            cur_style = !strcmp(s + 2, "nintendo") ? UI_PAD_NINTENDO : !strcmp(s + 2, "playstation") ? UI_PAD_PLAYSTATION : UI_PAD_XBOX;
+            cur_style = !strncmp(s + 2, "nintendo", 8) ? UI_PAD_NINTENDO : !strcmp(s + 2, "playstation") ? UI_PAD_PLAYSTATION
+                      : !strcmp(s + 2, "generic") ? UI_PAD_GENERIC : UI_PAD_XBOX;
+            cur_swap = !strcmp(s + 2, "nintendo");   // a Switch pad on its default Nintendo layout; nintendo-xbox: set to Xbox
         }
         else if (s[0] == 'R') {             // R:<id>,<tab> the focus glow is visible on all four sides of <id>,
             // also over neighbours drawn after it: 40 px outside each edge (inside a neighbour) gets pinker (R-G) than with <tab> focused
@@ -783,10 +948,77 @@ int main(int argc, char **argv)
             const char *v = c1 ? strchr(c1 + 1, ',') : 0;
             ui_mock_web_push(!strncmp(s + 2, "install", 7) ? UI_WEB_INSTALL : UI_WEB_LAUNCH, g, v ? atoi(v + 1) : 1);
         }
+        else if (s[0] == 'Z' && !strncmp(s + 2, "stay,", 5)) ui_mock_stay(!strcmp(s + 7, "on"));   // Z:stay,on|off  the resident dashboard
+        else if (s[0] == 'Z' && !strncmp(s + 2, "tabs,", 5)) {   // Z:tabs,on|off|many|rm,<id>  microapp tabs in the mock
+            extern void ui_mock_tabs(const char *cmd);
+            ui_mock_tabs(s + 7);
+            settle(300);
+        }
+        else if (s[0] == 'Z' && !strncmp(s + 2, "tabs-want,", 10)) {   // Z:tabs-want,<Title|Title|...> (- = none): the app tabs, in order, and they fit the bar
+            char names[256];
+            float bar[3];
+            settle(100);
+            int n = ui_test_tabs(names, sizeof names, bar);
+            const char *want = s + 12;
+            int fits = bar[0] >= 96 - 0.5f && bar[0] + bar[1] <= bar[2] + 0.5f;
+            // One expanded tab, equal icon slots everywhere else, Settings last.
+            ui_test_info_t state;
+            ui_test_info(&state);
+            float active = 0, inactive = 0, edge = bar[0];
+            int slots = 1;
+            for (int pos = 0; pos < 6 + n; pos++) {
+                int screen = pos < 5 ? pos : pos == 5 + n ? 5 : pos + 1;
+                float r[4];
+                if (ui_test_item_rect(100 + screen, r) || r[0] < edge) { slots = 0; break; }
+                if (state.screen == screen) active = r[2];
+                else if (!inactive) inactive = r[2];
+                else if (inactive != r[2]) slots = 0;
+                edge = r[0] + r[2];
+            }
+            slots = slots && inactive >= 56 && active > inactive && edge <= bar[0] + bar[1];
+            if (!slots) printf("TABS FAIL: unexpected icon or title slot geometry on screen %d\n", state.screen);
+            int ok = !strcmp(names, !strcmp(want, "-") ? "" : want) && fits && slots;
+            printf("TABS %s: %d app tab(s) \"%s\" (want \"%s\"), pill x %.0f w %.0f, status from %.0f%s\n", ok ? "PASS" : "FAIL",
+                   n, names, want, bar[0], bar[1], bar[2], fits ? "" : " (OVERLAP)");
+            if (!ok) failures++;
+        }
+        else if (s[0] == 'Z' && !strncmp(s + 2, "tabs-apps,", 10)) {   // Z:tabs-apps,<id>,<0|1>: the Apps tab drew (1) / didn't draw (0) the app last frame
+            char id[80];
+            snprintf(id, sizeof id, "%s", s + 12);
+            char *c = strchr(id, ',');
+            int want = c ? atoi(c + 1) : 1;
+            if (c) *c = 0;
+            int got = ui_test_apps_tab_has(id);
+            printf("APPS %s: %s %s on the Apps tab (want %s)\n", got == want ? "PASS" : "FAIL", id, got ? "is" : "is not", want ? "on" : "off");
+            if (got != want) failures++;
+        }
         else if (s[0] == 'Z' && !strncmp(s + 2, "live,", 5)) {   // Z:live,off|still|view|refuse  the live-view mock
-            const char *m = s + 7;
-            ui_mock_live(!strcmp(m, "still") ? 1 : !strcmp(m, "view") ? 2 : !strcmp(m, "refuse") ? 3 : 0);
+            const char *m = s + 7;                              // ... |run (the game runs on under the dashboard) |end (it ended there)
+            if (!strcmp(m, "end")) { ui_mock_live_end(); live_running = 0; }
+            else {
+                ui_mock_live(!strcmp(m, "still") ? 1 : !strcmp(m, "view") ? 2 : !strcmp(m, "refuse") ? 3 : !strcmp(m, "run") ? 4 : 0);
+                live_running = !strcmp(m, "run");
+            }
             free(game_frame); game_frame = 0;
+        }
+        else if (s[0] == 'c') {             // c:off|still|window[,rest]  the card of a game running under the dashboard
+            int r[4] = {0}, fr = 0, wh[2] = {0};
+            int st = ui_test_live_run(r, &fr);
+            char want[32];
+            snprintf(want, sizeof want, "%s", s + 2);
+            char *c = strchr(want, ',');
+            int rest = c && !strcmp(c + 1, "rest");
+            if (c) *c = 0;
+            int w = !strcmp(want, "texture") ? 3 : !strcmp(want, "window") ? 2 : !strcmp(want, "still") ? 1 : 0;
+            int ok = st == w;
+            long clear = clear_pixels();
+            if (w == 2) ok = ok && clear > 0 && r[0] >= 0 && r[1] >= 0 && r[0] + r[2] <= 1920 && r[1] + r[3] <= 1080;
+            else ok = ok && clear == 0;                         // no window: the plane is opaque
+            int rests = ui_mock_live_rest(wh);
+            if (rest) ok = ok && rests > 0 && wh[0] == r[2] && wh[1] == r[3];
+            printf("LIVE CARD %s: %s (want %s) rect %d,%d %dx%d clear %ld frames %d, told to rest %d times at %dx%d\n", ok ? "PASS" : "FAIL",
+                   st == 3 ? "texture" : st == 2 ? "window" : st == 1 ? "still" : "off", want, r[0], r[1], r[2], r[3], clear, fr, rests, wh[0], wh[1]);
+            if (!ok) failures++;
         }
         else if (s[0] == 'b') {             // b:<game id>  the shell came back from this game (hold Home)
             ui_live_returned(s + 2);
@@ -813,7 +1045,8 @@ int main(int argc, char **argv)
             const char *want = 0;
             if (c1) { *c1 = 0; n = atoi(c1 + 1); char *c2 = strchr(c1 + 1, ','); if (c2) { ms = atoi(c2 + 1); char *c3 = strchr(c2 + 1, ','); if (c3) want = c3 + 1; } }
             float prev = -1, first = -1, last = -1;
-            int mono = 1, seen = 0, inside = 1, viewed = 0, holes = 0;
+            int mono = 1, seen = 0, inside = 1, viewed = 0, holes = 0, falling = 0;
+            float peak = 0, turn_at = 0;
             for (int k = 0; k < n; k++) {
                 frame(0, hid_rep, k ? ms : 0);
                 frames++;
@@ -821,6 +1054,10 @@ int main(int argc, char **argv)
                 if (ui_test_morph(r, &kk, &view)) {
                     if (first < 0) first = kk;
                     if (prev >= 0 && want && ((!strcmp(want, "open") && kk < prev - 0.0001f) || (!strcmp(want, "close") && kk > prev + 0.0001f))) mono = 0;
+                    // "cycle" (the resident dashboard): open to the whole screen, the game, and straight back, in one take
+                    if (kk > peak) peak = kk;
+                    if (prev >= 0 && kk < prev - 0.0001f && !falling) { falling = 1; turn_at = prev; }
+                    if (prev >= 0 && kk > prev + 0.0001f && falling) mono = 0;
                     if (r[0] < 0 || r[1] < 0 || r[0] + r[2] > 1920 || r[1] + r[3] > 1080 || ((int)r[2] & 1) || ((int)r[3] & 1)) inside = 0;
                     prev = last = kk; seen++; viewed += view;
                     if (clear_pixels() > 0) holes++;
@@ -831,8 +1068,10 @@ int main(int argc, char **argv)
                 dump(fn);
             }
             if (want) {
-                int open = !strcmp(want, "open");
-                int ok = seen >= 3 && mono && inside && (open ? first < 0.2f && last > 0.99f : first > 0.99f && last < 0.2f) &&
+                int open = !strcmp(want, "open"), cycle = !strcmp(want, "cycle");
+                int ok = seen >= 3 && mono && inside &&
+                         (cycle ? first < 0.2f && peak > 0.99f && turn_at > 0.99f && last < 0.02f
+                                : open ? first < 0.2f && last > 0.99f : first > 0.99f && last < 0.2f) &&
                          (viewed == 0 ? holes == 0 : holes == seen);
                 printf("MORPH %s %s: %d frames, k %.3f -> %.3f, %s, %s, %s\n", nm, ok ? "PASS" : "FAIL", seen, first, last,
                        mono ? "one direction" : "NOT one direction", inside ? "on screen" : "OFF SCREEN",

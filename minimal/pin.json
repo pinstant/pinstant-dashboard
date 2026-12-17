@@ -1,0 +1,90 @@
+{
+  "sdk": "1.0.0",
+  "manifest": {
+    "id": "org.pinstant.minimal-dash",
+    "title": "Minimal Dash",
+    "version": 1,
+    "version_name": "1.0.0",
+    "creator": {
+      "id": "pinstant",
+      "name": "Pinstant"
+    },
+    "category": "System",
+    "age_rating": {
+      "system": "PEGI",
+      "value": 3
+    },
+    "description": "One row of games, four cards at a time. Browse native games, carts and apps with large artwork and quick access to Play, Duo and Details. Includes the Pinstant Store and Settings. Switch dashboards from Settings > System.",
+    "license": "GPL-2.0-or-later",
+    "third_party": [
+      {
+        "name": "Pinstant SDK and runtime",
+        "license": "MIT"
+      },
+      {
+        "name": "QR Code generator library",
+        "license": "MIT",
+        "copyright": "Project Nayuki",
+        "url": "https://www.nayuki.io/page/qr-code-generator-library"
+      },
+      {
+        "name": "stb_image",
+        "license": "MIT OR public domain",
+        "copyright": "Sean Barrett"
+      },
+      {
+        "name": "Plus Jakarta Sans",
+        "license": "OFL-1.1",
+        "copyright": "The Plus Jakarta Sans Project Authors"
+      }
+    ],
+    "links": [
+      {
+        "type": "source",
+        "url": "https://pinstant.ezmuze.co.uk/files/source/SOURCE.md"
+      }
+    ],
+    "media": {
+      "icon": "media/icon.png",
+      "hero": "media/hero.png",
+      "logo": "media/logo.png",
+      "card": "media/card.png",
+      "cover": "media/cover.png"
+    },
+    "type": "shell",
+    "permissions": [
+      "storage.all",
+      "apps.manage",
+      "net",
+      "saves.all",
+      "system"
+    ],
+    "channel": "dev"
+  },
+  "build": {
+    "sources": [
+      "main.c"
+    ],
+    "libs": [
+      "pgl",
+      "pinvulkan",
+      "pinshell",
+      "pinhttp",
+      "pinsys"
+    ],
+    "cflags": [
+      "-O2",
+      "-Wall",
+      "-Wno-unused-function",
+      "-Wno-unused-parameter"
+    ],
+    "stack_size": 1048576,
+    "data": []
+  },
+  "sdk_min": "1.0.0-rc18",
+  "dependencies": {
+    "pindash": {
+      "path": ".."
+    }
+  }
+}

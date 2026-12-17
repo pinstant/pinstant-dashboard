@@ -1,0 +1,40 @@
+{
+  "name": "pindash",
+  "version": "1.0.0",
+  "revision": 1,
+  "description": "Shared Pinstant dashboard services, screen stack, artwork, navigation and TV toolkit.",
+  "license": "GPL-2.0-or-later",
+  "license_files": [
+    "LICENSE",
+    "src/shader/shader-engine-MIT.txt",
+    "src/ui/fonts/OFL.txt"
+  ],
+  "attribution": "Pinstant Dashboard contributors",
+  "sdk": ">=1.0, <2.0",
+  "lang": "c",
+  "sources": [
+    "src/main.c",
+    "src/shader_bg.c",
+    "src/shader/se_core.c",
+    "src/ui/ui.c",
+    "src/ui/ui_gfx.c",
+    "src/ui/ui_atlas.c",
+    "src/ui/ui_logos.c",
+    "src/ui/ui_qr.c",
+    "src/ui/pin_hints.c",
+    "src/ui/ui_bg_builtin.c"
+  ],
+  "include": [
+    "src",
+    "src/ui"
+  ],
+  "public_include": [
+    "src/ui"
+  ],
+  "cflags": [
+    "-O2",
+    "-Wall",
+    "-Wno-unused-function",
+    "-Wno-unused-parameter"
+  ]
+}

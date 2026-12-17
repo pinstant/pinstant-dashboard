@@ -1,0 +1,10 @@
+# Auto card art: a game without card / cover / hero art shows the screenshot
+# the console kept (ui_live->art) instead of the placeholder.
+# Run with UI_MOCK_NO_ART=0,1 (Quake and Block Drop have no art).
+Z:live,still
+W:2500
+D:kept_art_home
+K:TAB
+K:RIGHT
+W:1200
+D:kept_art_games

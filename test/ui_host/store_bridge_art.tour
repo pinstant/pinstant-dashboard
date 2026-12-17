@@ -1,20 +1,31 @@
+# Bridge icons: in the Store's store list, and on the offered bridges in Settings > Stores
 W:1800
 Z:bridges-offer
 L:bridge-art=1
 E:dashboard.store
 W:1500
-F:1560
+K:TAB
+K:RIGHT
+W:800
+F:602
 W:1500
 L:bridge-tiles-with-art=2
 D:bridge_art_offer
 Z:bridges
+E:dashboard.store
 W:2000
-F:1560
-W:500
 L:bridge-tiles-with-art=2
 D:bridge_art_mine
 L:bridge-art=0
 Z:bridges-broken
 W:1500
 L:bridge-tiles-with-art=1
+# Keep the failed bridge visible beside the other Store filters in each glass mode.
+F:1401
+l:2,0,1
+D:store_filters_blur
+l:1,0,1
+D:store_filters_simple
+l:0,0,1
+D:store_filters_off
 S:end

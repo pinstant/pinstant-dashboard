@@ -1,6 +1,6 @@
 # pinstant
 
-**Instant play. Pure performance.**
+**Your games. Now.**
 
 This is the design language for pinstant, a bare-metal, open-source games console OS for the Raspberry Pi. It is built to remove everything between switching on and playing. Retro, indie and homebrew games run from swappable game cards on a TV. The brand should feel like a commercial games platform, not a Linux distribution or a developer tool. On screen, **the game art is the star and the raspberry focus is the second star**. Everything else stays dark, quiet and large.
 
@@ -31,7 +31,7 @@ The logo is a lightning bolt that also reads as a stylised P, inside a rounded s
 | `pinstant-symbol-white.png` | Standalone symbol: boot screen, overlays, and reversed on `raspberry-core`. |
 | `pinstant-symbol-mono.png` | Monochrome dark symbol: documentation and print on white. |
 
-- **Lockup:** the icon, then the wordmark "pinstant", always lowercase, in Plus Jakarta Sans italic 800 at −0.06em tracking (`wordmark` style). The tagline "Instant play. Pure performance." goes under it in the eyebrow style when there is room.
+- **Lockup:** the icon, then the wordmark "pinstant", always lowercase, in Plus Jakarta Sans italic 800 at −0.06em tracking (`wordmark` style). The tagline "Your games. Now." goes under it in the eyebrow style when there is room.
 - **Clear space:** at least 20% of the icon's width on every side.
 - **Minimum sizes:** 24×24px for the full icon, 16×16px for the standalone symbol, 120px wide for the complete wordmark lockup. In the TV top bar, the icon is 44px.
 - **Never** stretch, rotate, outline, add a drop shadow to or recolour the logo. Never put the focus glow on it.
