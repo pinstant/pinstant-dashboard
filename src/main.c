@@ -418,7 +418,7 @@ static int saver_preview(const char *id)
     return r == -9 || r >= 0 ? 0 : r;           // -9: woken by the player (the usual end)
 }
 static void saver_inhibit(int on) { __pin_abi->screensaver_inhibit(on ? 1u : 0u); }
-// Settings > Network: one network UI, the OS mini-dash's. Its Wi-Fi page
+// Advanced Wi-Fi settings and fallback for kernels without WFI1. Its Wi-Fi page
 // opens over us (we are paused; Back there brings us back, PIN_EV_RESUMED).
 static int open_net_settings(void)
 {
@@ -704,7 +704,7 @@ static int g_osk_open(int kind, const char *title, const char *text, int max_len
     memset(&p, 0, sizeof p);
     p.size = sizeof p;
     p.kind = (uint32_t)kind;
-    p.flags = PIN_OSK_F_PREVIEW;         // the field may sit under the panel
+    p.flags = PIN_OSK_F_PREVIEW | (kind == PIN_OSK_PASSWORD ? PIN_OSK_F_KEEP_ON_KEY : 0);         // the field may sit under the panel
     p.max_len = (uint32_t)(max_len < 1 ? 1 : max_len > PIN_OSK_LEN_MAX ? PIN_OSK_LEN_MAX : max_len);
     p.title = title;
     p.text = text;
@@ -911,6 +911,7 @@ static unsigned held_actions(const unsigned char report[8])
     if (key(PIN_KEY_RIGHT)) h |= UIK_RIGHT;
     if (key(PIN_KEY_ENTER) || key(PIN_KEY_KP_ENTER) || key(PIN_KEY_E) || key(PIN_KEY_SPACE)) h |= UIK_OK;
     if (key(PIN_KEY_ESCAPE)) h |= UIK_BACK;
+    if (ui_wifi_active() && key(PIN_KEY_R)) h |= UIK_ALT;
     int ctrl = key(PIN_KEY_LEFTCTRL) || key(PIN_KEY_RIGHTCTRL), shift = key(PIN_KEY_LEFTSHIFT) || key(PIN_KEY_RIGHTSHIFT);
     if (key(PIN_KEY_TAB)) h |= !ctrl ? UIK_TAB : shift ? UIK_TAB_PREV : UIK_TAB_NEXT;   // Ctrl+(Shift+)Tab: next / previous tab
     if (key(PIN_KEY_PAGEUP)) h |= UIK_PAGE_UP;
@@ -1112,6 +1113,8 @@ int pin_dashboard_run(const struct pin_dash_layout *layout)
     ui_shader_frame = shader_bg_frame;
     storage_setup();
     osk_setup(b);
+    if (osk && b && b->get_abi)
+        ui_wifi_bind((const struct pin_wifi_api *)b->get_abi(PIN_WIFI_ABI, sizeof(struct pin_wifi_api)));
 #ifdef PIN_SHELL_HAS_WORK2
     pin_shell_lazy_apps(1);              // the installed list is read on a worker; Home shows the cached one meanwhile
 #endif

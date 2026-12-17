@@ -259,19 +259,27 @@ typedef struct {
 extern int (*ui_perf_status)(ui_perf_t *o);
 extern void (*ui_sys_restart)(void);          // restart the console (an armed overclock trial runs on it)
 
-// Settings > Network: the network is set up in the OS mini-dash, not here.
-// ui_open_net_settings opens it at its Wi-Fi page (sys_open_page
-// PIN_SYSPAGE_WIFI; Back there comes back to us): 0 = opening (we are paused
-// from the next frame), < 0 = failed. ui_net_link: the link as net_info has
-// it (rc6), for the read-only panel: 0 = filled. NULL = not available.
+// Settings > Network uses WFI1 when available. The platform settings
+// callback remains available for advanced options and older kernels.
 typedef struct {
     int  wifi;                                // 1 = the default interface is Wi-Fi
     char ssid[33];
     int  rssi_dbm;                            // 0 = unknown
     int  channel;                             // 0 = unknown (1..14: 2.4 GHz, 32+: 5 GHz)
 } ui_net_link_t;
+#include "pin_wifi.h"
+void ui_wifi_bind(const struct pin_wifi_api *api);
+int ui_wifi_open(void);
+int ui_wifi_active(void);
 extern int (*ui_open_net_settings)(void);
 extern int (*ui_net_link)(ui_net_link_t *out);
+typedef struct { char name[64], detail[48]; int rssi, icon; } ui_wifi_entry;
+enum { UI_WIFI_BUSY, UI_WIFI_LIST, UI_WIFI_KEYS, UI_WIFI_CONFIRM };
+void ui_wifi_begin(const char *title, const char *status);
+void ui_wifi_list(const ui_wifi_entry *rows, int count, int selected, const char *note);
+void ui_wifi_password(const char *preview, const char *note);
+void ui_wifi_key(int row, int unit, int span, const char *label, int focused);
+void ui_wifi_end(int mode);
 
 // Web store "Install on" / "Play on" (PLATFORM_PLAN 7b). The shell runs the
 // store side (device token, long-poll, signature + expiry checks, hello) and
@@ -349,13 +357,16 @@ extern uint64_t (*ui_clock_us)(void);       // monotonic microseconds
 // activated with a pad opens it over the dashboard. open: kind UI_OSK_*
 // (= PIN_OSK_*), the title, the text so far, max characters; 0 = up.
 // poll: 1 = news (type UI_OSK_EV_*, the whole text copied), 0 = none.
-enum { UI_OSK_TEXT = 0, UI_OSK_SEARCH = 1, UI_OSK_URL = 3 };
+enum { UI_OSK_TEXT = 0, UI_OSK_SEARCH = 1, UI_OSK_URL = 3, UI_OSK_PASSWORD = 5 };
 enum { UI_OSK_EV_EDIT = 1, UI_OSK_EV_DONE, UI_OSK_EV_CANCEL, UI_OSK_EV_KEYBOARD };
 extern int (*ui_osk_open)(int kind, const char *title, const char *text, int max_len);
 extern int (*ui_osk_poll)(int *type, char *text, int cap);
 extern void (*ui_osk_close)(void);
 // Dashboard settings kept between starts (a small JSON file in the shell's
 // config folder): bytes read / -1, and 0 / -1. NULL: not kept.
+/* Embedded hosts without a theme store can persist the scale independently. */
+extern int (*ui_scale_load)(void);
+extern int (*ui_scale_save)(int percent);
 extern int (*ui_store_read)(const char *name, char *buf, int cap);
 extern int (*ui_store_write)(const char *name, const char *buf, int len);
 

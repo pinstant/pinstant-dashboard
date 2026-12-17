@@ -54,7 +54,7 @@ static int card_holds_system(void)
 void ui_stub_cycle_card(void) __attribute__((weak));   // mock shell only
 
 // ------------------------------------------------------------------ token shorthands
-#define SX     ((float)TK_SAFE_X)                 // safe margin left/right
+#define SX     (W < 1400 ? 32.0f : (float)TK_SAFE_X)                 // safe margin left/right
 #define INK    TK_INK
 #define MUTED  TK_INK_MUTED
 #define GLASS  ucol_a(TK_CARBON, TK_GLASS_FALLBACK_ALPHA)   // blur is too slow: carbon at 94%
@@ -237,6 +237,19 @@ int (*ui_osk_poll)(int *type, char *text, int cap);
 void (*ui_osk_close)(void);
 
 static int W = 1920, H = 1080, up;
+static int output_w, output_h;
+#ifndef UI_DEFAULT_SCALE
+#define UI_DEFAULT_SCALE 100
+#endif
+static int ui_scale = UI_DEFAULT_SCALE;
+int (*ui_scale_load)(void);
+int (*ui_scale_save)(int percent);
+static void layout_size(void)
+{
+    W = output_w * 100 / ui_scale;
+    H = output_h * 100 / ui_scale;
+    ugfx_layout(W, H);
+}
 static long now_ms, last_ms = -1;
 static float dt = 1.0f / 60;
 static long frame_no;
@@ -2390,6 +2403,7 @@ static void theme_load(void)
 {
     char js[640];
     int light = 0, acc = 0;
+    int scale = ui_scale_load ? ui_scale_load() : UI_DEFAULT_SCALE;
     int n = ui_store_read ? pf_store_read("theme.json", js, (int)sizeof js - 1) : -1;
     if (n > 0) {
         js[n] = 0;
@@ -2401,6 +2415,7 @@ static void theme_load(void)
             for (int i = 0; i < TK_ACCENT_COUNT; i++) if (accents[i].core == v) acc = i;
         }
         text_scale = pref_int(js, "text_scale", 100);
+        scale = pref_int(js, "ui_scale", scale);
         reduce_motion = strstr(js, "\"reduce_motion\": true") != 0;
         if (strstr(js, "\"glass\": \"off\"")) look_glass = UGLASS_OFF;
         else if (strstr(js, "\"glass\": \"simple\"")) look_glass = UGLASS_SIMPLE, look_blur = 0;   // older files:
@@ -2441,6 +2456,8 @@ static void theme_load(void)
         }
         if (bg_kind == BG_PICTURE && !bg_name[0]) bg_kind = BG_PLAIN;
     }
+    ui_scale = scale >= 100 && scale <= 200 && scale % 25 == 0 ? scale : UI_DEFAULT_SCALE;
+    layout_size();
     theme_apply(light, acc);
     bg_dirty = 1;
 }
@@ -2450,10 +2467,10 @@ static int theme_save(void)
     if (!ui_store_write) return -1;
     char js[640];
     int n = snprintf(js, sizeof js,
-        "{\"mode\": \"%s\", \"accent\": \"#%06x\", \"accent_id\": \"%s\", \"text_scale\": %d, \"reduce_motion\": %s,\n"
+        "{\"mode\": \"%s\", \"accent\": \"#%06x\", \"accent_id\": \"%s\", \"text_scale\": %d, \"ui_scale\": %d, \"reduce_motion\": %s,\n"
         " \"glass\": \"%s\", \"glass_blur\": %d, \"glass_blur_pct\": %d, \"glass_dim\": %d, \"highlight\": \"%s\", \"effects\": \"%s\",\n"
         " \"background\": {\"kind\": \"%s\", \"path\": \"%s\", \"dim\": %d, \"blur\": %d, \"shader\": \"%s\", \"shader_dim\": %d}}\n",
-        th_light ? "light" : "dark", (unsigned)(accents[th_accent].core & 0xFFFFFFu), accents[th_accent].id, text_scale,
+        th_light ? "light" : "dark", (unsigned)(accents[th_accent].core & 0xFFFFFFu), accents[th_accent].id, text_scale, ui_scale,
         reduce_motion ? "true" : "false", look_glass == UGLASS_OFF ? "off" : look_glass == UGLASS_BLUR ? "blur" : "simple", blur_legacy(look_blur), look_blur, look_dim,
         hl_key[look_hl], look_quality == UQUALITY_HIGH ? "high" : "balanced", bg_kind == BG_GRADIENT ? "gradient" : bg_kind == BG_PICTURE ? "image" : "solid",
         bg_kind == BG_PICTURE ? bg_name : "", bg_dim, bg_blur, bg_shader, shader_dim);
@@ -3546,7 +3563,7 @@ static page_t *top_page(void) { return npages ? &pages[npages - 1] : 0; }
 static void keep_visible(float *target, float top, float bottom, float view_top, float view_bot)
 {
     if (scroll_hold) return;
-    float margin = 40;
+    float margin = ui_scale == 100 ? 40 : clampf((view_bot - view_top - (bottom - top)) / 2, 0, 40);
     if (top - *target < view_top + margin) *target = top - view_top - margin;
     if (bottom - *target > view_bot - margin) *target = bottom - view_bot + margin;
     if (*target < 0) *target = 0;
@@ -4058,8 +4075,17 @@ static void quit_susp(const char *gid, const char *gtitle)
 // Centred tabs, with space on the right for the clock and status icons.
 #define EDGE_A 0.84f   // the top and bottom edge fades stop here (bottom_fade)
 // Allow for all status icons so the tabs stay put as connections change.
+// Keep the tab hit areas at least 56 logical pixels. On narrow layouts
+// shed optional status fields before taking space from the active title.
+static int status_mode(void)
+{
+    float spare = W - 2 * SX - (SCR_BUILTIN_N + natabs) * 62 - 146;
+    return spare < 128 ? 0 : spare < 270 ? 1 : spare < 480 ? 2 : 3;
+}
 static float atab_status_w(void)
 {
+    int mode = status_mode();
+    if (mode < 3) return mode == 2 ? 270 : mode == 1 ? 128 : 0;
     badge_t db = { BD_DANGER, UI_ICON_CODE, "DEV" };
     return ugfx_text_w(UI_FONT_TILE, "00:00") + 22 + badge_w(&db) + 22 + 3 * (28 + 22) + 22 + 12;
 }
@@ -4077,7 +4103,7 @@ static void draw_tabs(void)
         label = fmaxf(label, ugfx_text_w(UI_FONT_TAB, scr_name(i)));
     float right = W - SX - atab_status_w();
     float room = right - SX - (count + 1) * 6;
-    label = fminf(ceilf(label), fminf(240, room - count * 56 - 12));
+    label = fminf(ceilf(label), clampf(room - count * 56 - 12, 0, 240));
     float slot = fminf(84, floorf((room - label - 12) / count));
     float total = 6 + count * (slot + 6) + 12 + label;
     float px = floorf(fminf((W - total) / 2, right - total)), py = BAR_CY - 34;
@@ -4108,6 +4134,7 @@ static void draw_tabs(void)
     }
     cur_zone = 1;
 }
+static void wifi_bars(float x, float y, float s, int rssi, ucol on);
 static void draw_top_bar(int backdrop)
 {
     stores_refresh();
@@ -4138,7 +4165,9 @@ static void draw_top_bar(int backdrop)
     // status, right-aligned: clock, cloud (signed in), network, card. Shapes change with state.
     // With glass on it sits in a pill as wide as the status was in the last frame.
     static float status_left;
-    if (ugfx_glass() && status_left > 0)
+    int mode = status_mode();
+    if (!mode) { status_left = 0; test_tabbar[2] = W - SX; return; }
+    if (ugfx_glass() && status_left < W - SX && status_left >= test_tabbar[0] + test_tabbar[1] + 22)
         ugfx_surface(status_left - 22, BAR_CY - 28, (float)W - SX + 22 - (status_left - 22), 56, 28, USURF_BAR, GLASS);
     float rx = (float)W - SX;
 #ifdef PIN_PROFILE_UEFI
@@ -4146,12 +4175,14 @@ static void draw_top_bar(int backdrop)
     const char *progress = lan_progress();
     const char *status = progress ? progress : lan_status();
     float sw = fminf(276, ugfx_text_w(UI_FONT_META_BOLD, status));
+    if (mode == 3 && rx - sw - 18 - atab_status_w() >= test_tabbar[0] + test_tabbar[1]) {
     ugfx_text_fit(UI_FONT_META_BOLD, rx - sw, BAR_CY - ugfx_line(UI_FONT_META_BOLD)/2,
                   progress ? TK_RASPBERRY_LIGHT : INK, status, 276);
     rx -= sw + 18;
+    }
 #endif
     int64_t t = pin_shell_time();
-    if (t > 0) {
+    if (mode >= 2 && t > 0) {
         char clk[8];
         snprintf(clk, sizeof clk, "%02d:%02d", (int)(t / 3600 % 24), (int)(t / 60 % 60));
         ugfx_tnum(1);
@@ -4162,7 +4193,7 @@ static void draw_top_bar(int backdrop)
         static int dev_on;
         static long dev_t = -100000;
         if (now_ms - dev_t >= 1000) { struct pin_remote_info ri; pin_shell_remote(&ri); dev_on = ri.enabled; dev_t = now_ms; }
-        if (dev_on) {
+        if (dev_on && mode == 3) {
             badge_t db = { BD_DANGER, UI_ICON_CODE, "DEV" };
             float bw = badge_w(&db);
             badge(rx - bw, BAR_CY - 17, &db);
@@ -4172,11 +4203,14 @@ static void draw_top_bar(int backdrop)
     struct pin_shell_net_info nt;
     pin_shell_net(&nt);
     int online = nt.state == PIN_NET_ONLINE;
-    if (ac.state == PIN_ACCT_SIGNED_IN) {
+    if (mode == 3 && ac.state == PIN_ACCT_SIGNED_IN) {
         ugfx_icon(online ? UI_ICON_CLOUD_CHECK : UI_ICON_CLOUD_OFF, rx - 28, BAR_CY - 14, 28, online ? TK_SUCCESS : MUTED);
         rx -= 28 + 22;
     }
-    ugfx_icon(online ? UI_ICON_WIRED : UI_ICON_OFFLINE, rx - 28, BAR_CY - 14, 28,
+    ui_net_link_t current_link = {0};
+    if (online && ui_net_link && !ui_net_link(&current_link) && current_link.wifi)
+        wifi_bars(rx - 28, BAR_CY - 14, 28, current_link.rssi_dbm, TK_SUCCESS);
+    else ugfx_icon(online ? UI_ICON_WIRED : UI_ICON_OFFLINE, rx - 28, BAR_CY - 14, 28,
               online ? TK_SUCCESS : nt.state == PIN_NET_CONNECTING ? TK_WARNING : MUTED);
     rx -= 28 + 22;
     int cs = card_state();
@@ -4848,7 +4882,9 @@ static void draw_home(void)
     for (int i = 0; i < ngames; i++) if (!seen[i]) order[n++] = i;
     float sy = 588 - hs, gap = TK_SPACE_3;
     if (n || (store_ready() && nsres > 0)) game_view_switch(sy - 4);   // (Home's store shelf needs the store list too)
-    float tw = games_covers ? 216 : 384, th = game_art_height(tw);
+    float tw = games_covers ? 216 : 384;
+    if (H < 800) tw = clampf((HINT_Y - CONTENT_TOP - CARD_INFO_H - HOME_LINE2 - 60) / game_art_height(1), 96, tw);
+    float th = game_art_height(tw);
     if (n) {
         char cnt[24];
         snprintf(cnt, sizeof cnt, "%d game%s", n, n == 1 ? "" : "s");
@@ -7107,6 +7143,15 @@ static void bg_thumb_step(void)
 #endif
 static void theme_section(float px, float y, float pw, float rg)
 {
+    static const char *const sizes[] = { "100%", "125%", "150%", "175%", "200%" };
+    int scale_index = (ui_scale - 100) / 25;
+    if (choice_row_ex(1599, px, y, pw, 80, "UI scale", 0, sizes, 5, &scale_index, 1)) {
+        ui_scale = 100 + 25 * scale_index;
+        if ((ui_scale_save && ui_scale_save(ui_scale) < 0) ||
+            (!ui_scale_save && ui_store_write && theme_save() < 0))
+            toast(TO_WARN, UI_ICON_ALERT, "UI scale", "Could not save this setting");
+    }
+    y += 80 + rg;
     if (phone_active && dlg != DLG_PHONE) phone_cancel();     // the dialog was closed (Esc): end the session
     static const char *bgv[] = { "Plain", "Gradient", "Picture", "Shader" }, *blurv[] = { "Off", "Soft", "Strong" };
     ugfx_text(UI_FONT_SHELF, px, y, INK, "Appearance");
@@ -7128,8 +7173,10 @@ static void theme_section(float px, float y, float pw, float rg)
     ugfx_text(UI_FONT_SHELF, px, y, INK, "Accent colour");
     y += 48;
     int shown = th_accent;
+    int swatches = (int)fmaxf(1, pw / 96);
     for (int i = 0; i < TK_ACCENT_COUNT; i++) {
-        float sx = px + i * 96;
+        if (i && i % swatches == 0) y += 96;
+        float sx = px + (i % swatches) * 96;
         int f = focusable(1510 + i, sx, y, 80, 80, 40, 0);
         if (f) shown = i;
         ugfx_circle(sx + 40, y + 40, 32, accents[i].core);
@@ -7137,7 +7184,9 @@ static void theme_section(float px, float y, float pw, float rg)
         if (f == 2 && i != th_accent) { snd(PIN_SHELL_SOUND_SELECT); theme_apply(th_light, i); theme_save(); }
         fx_end();
     }
-    ugfx_text(UI_FONT_LABEL, px + TK_ACCENT_COUNT * 96 + 16, vc(UI_FONT_LABEL, y, 80), INK, accents[shown].name);
+    float name_x = ((TK_ACCENT_COUNT - 1) % swatches + 1) * 96 + 16;
+    if (name_x + 160 > pw) { y += 64; name_x = 0; }
+    ugfx_text_fit(UI_FONT_LABEL, px + name_x, vc(UI_FONT_LABEL, y, 80), INK, accents[shown].name, pw - name_x);
     y += 80 + rg + 24;
 
     ugfx_text(UI_FONT_SHELF, px, y, INK, "Background");
@@ -7487,6 +7536,76 @@ static void wifi_bars(float x, float y, float s, int rssi, ucol on)
         ugfx_rrect(x + i * (bw + gap), y + s - h, bw, h, bw / 2, i < lit ? on : ucol_a(on, 0.25f));
     }
 }
+// Full-screen network picker for pad-only hosts. The host supplies the
+// radio and key grid. The dashboard owns colours, type and logical pixels.
+void ui_wifi_begin(const char *title, const char *status)
+{
+    layout_size();
+    ugfx_clear_color(TK_VOID);
+    ugfx_begin();
+    draw_background();
+    ugfx_rect(0, 0, W, H, ucol_a(TK_VOID, 0.74f));
+    float x = SX + 4;
+    wifi_bars(x, 32, 40, -45, TK_RASPBERRY_LIGHT);
+    ugfx_text_fit(UI_FONT_TITLE_2, x + 60, vc(UI_FONT_TITLE_2, 16, 72), INK, title, W - 2*x - 360);
+    text_r(UI_FONT_META_BOLD, W-x, vc(UI_FONT_META_BOLD, 16, 72), MUTED, status);
+}
+void ui_wifi_list(const ui_wifi_entry *rows, int count, int selected, const char *note)
+{
+    float x = SX + 6, width = W - 2*x;
+    int visible = (int)((HINT_Y - 96) / 86);
+    if (visible < 1) visible = 1;
+    int first = (int)clampf(selected - visible/2, 0, count > visible ? count-visible : 0);
+    if (note && *note) {
+        text_c(UI_FONT_BODY_BOLD, W/2, vc(UI_FONT_BODY_BOLD, 96, HINT_Y-96), INK, note);
+        return;
+    }
+    for (int i = first; i < count && i < first + visible; i++) {
+        float y = 96 + (i-first)*86, h = 72;
+        int active = i == selected;
+        ucol fg = active ? LIT_INK : INK;
+        ugfx_surface(x, y, width, h, TK_RADIUS_MD, active ? USURF_LIT : USURF_PANEL, TK_CARBON);
+        if (active) ugfx_rrect_line(x-4, y-4, width+8, h+8, TK_RADIUS_MD+4, 3, TK_RASPBERRY_LIGHT);
+        if (rows[i].rssi) wifi_bars(x+24, y+20, 32, rows[i].rssi, fg);
+        else ugfx_icon(rows[i].icon, x+24, y+20, 32, fg);
+        ugfx_text_fit(UI_FONT_BODY_BOLD, x+80, vc(UI_FONT_BODY_BOLD,y,h), fg, rows[i].name, width-390);
+        text_r(UI_FONT_META_BOLD, x+width-26, vc(UI_FONT_META_BOLD,y,h), active ? fg : MUTED, rows[i].detail);
+    }
+}
+void ui_wifi_password(const char *preview, const char *note)
+{
+    float x = SX+4, w = W-2*x;
+    ugfx_surface(x, 92, w, 58, TK_RADIUS_MD, USURF_PANEL, TK_CARBON);
+    ugfx_text_fit(UI_FONT_BODY_BOLD, x+22, vc(UI_FONT_BODY_BOLD,92,58), INK, preview, w-320);
+    text_r(UI_FONT_META_BOLD, x+w-22, vc(UI_FONT_META_BOLD,92,58), TK_RASPBERRY_LIGHT, note);
+}
+void ui_wifi_key(int row, int unit, int span, const char *label, int focused)
+{
+    float col = (W-2*SX)/24, rh = fminf(88, (HINT_Y-162)/5);
+    float x = SX+unit*col+4, y = 162+row*rh+4, w = span*col-8, h = rh-8;
+    ugfx_surface(x,y,w,h,12,focused ? USURF_LIT : USURF_PANEL,TK_CARBON);
+    if (focused) ugfx_rrect_line(x-3,y-3,w+6,h+6,15,3,TK_RASPBERRY_LIGHT);
+    int font = ugfx_text_w(UI_FONT_BODY_BOLD,label) > w-8 ? UI_FONT_META_BOLD : UI_FONT_BODY_BOLD;
+    text_c(font,x+w/2,vc(font,y,h),focused ? LIT_INK : INK,label);
+}
+void ui_wifi_end(int mode)
+{
+    hint_t list[] = {{"R","Rescan"},{"Enter","Select"},{"Esc","Back"}};
+    hint_t keyboard[] = {{"R","Shift"},{"I","Space"},{"Enter","Type"},{"Esc","Delete"}};
+    hint_t confirm[] = {{"Enter","Select"},{"Esc","Back"}};
+    int prev = hint_pad;
+    if (mode == UI_WIFI_KEYS) hint_pad = 1;
+    if (mode == UI_WIFI_KEYS) {
+        ugfx_text(UI_FONT_META_BOLD,SX,vc(UI_FONT_META_BOLD,HINT_Y,TK_HINTBAR_H),MUTED,"Select  Cancel");
+        draw_hints(keyboard,4);
+    } else if (mode == UI_WIFI_LIST) draw_hints(list,3);
+    else if (mode == UI_WIFI_CONFIRM) draw_hints(confirm,2);
+    hint_pad = prev;
+    ugfx_end();
+}
+
+#include "ui_wifi.inc"
+
 static float net_panel(float x, float y, float w)
 {
     struct pin_shell_net_info nt;
@@ -7508,7 +7627,7 @@ static float net_panel(float x, float y, float w)
     } else {
         title = nt.state == PIN_NET_CONNECTING ? "Connecting\xE2\x80\xA6" : "Not connected";
         if (nt.state == PIN_NET_CONNECTING && wifi && ln.ssid[0]) snprintf(sub, sizeof sub, "Wi-Fi \xC2\xB7 %s", ln.ssid);
-        else snprintf(sub, sizeof sub, "Plug in a network cable, or join a Wi-Fi network");
+        else snprintf(sub, sizeof sub, "%s", wifi ? "Choose a Wi-Fi network" : "Plug in a network cable, or join a Wi-Fi network");
         meta[0] = 0;
     }
     ucol ic = on ? TK_SUCCESS : nt.state == PIN_NET_CONNECTING ? TK_WARNING : MUTED;
@@ -7521,7 +7640,7 @@ static float net_panel(float x, float y, float w)
         wifi_bars(bx + 24, by + 24, 48, ln.rssi_dbm, ic);
     } else icon_box(bx, by, 96, TK_RADIUS_LG, ucol_a(ic, 0.16f), on ? UI_ICON_WIRED : UI_ICON_OFFLINE, 48, ic);
     // the way in: "Network settings" and a chevron, right
-    const char *go = "Network settings";
+    const char *go = wifi && w < 800 ? "Wi-Fi" : "Network settings";
     float rx = x + w - 32, gw = ugfx_text_w(UI_FONT_BODY, go);
     ugfx_icon(UI_ICON_CHEVRON, rx - 24, y + (h - 24) / 2, 24, f ? TK_RASPBERRY_LIGHT : MUTED);
     ugfx_text(UI_FONT_BODY, rx - 24 - 12 - gw, vc(UI_FONT_BODY, y, h), f ? INK : MUTED, go);
@@ -7541,24 +7660,34 @@ static void draw_settings(void)
 {
     static const char *secs[SET_N] = { "Storage", "Account", "Stores", "Network", "Engines", "System", "Theme", "Shaders", "Performance" };
     static const int ord[SET_N] = { SET_CARD, SET_ACCOUNT, SET_THEME, SET_SAVER, SET_STORES, SET_NETWORK, SET_ENGINES, SET_SYSTEM, SET_PERF };
-    float nx = SX, ny = 160;
+    float nx = SX, ny = H < 760 ? 136 : 160;
+    float nav_w = W < 1400 ? 244 : 380;
+    int row_count = (int)((HINT_Y - ny + 6) / 78);
+    if (row_count < 1) row_count = 1;
+    if (row_count > SET_N) row_count = SET_N;
+    int first = 0;
+    for (int k = 0; k < SET_N; k++)
+        if (ord[k] == (focus >= 600 && focus < 600 + SET_N ? focus - 600 : set_section))
+            first = (int)clampf(k - row_count / 2, 0, SET_N - row_count);
     // the categories on a glass card (the theme's glass, as the other cards), in the
     // primary text colour: bare grey text was hard to read over a bright background
-    ugfx_surface(nx - 12, ny - 12, 380 + 24, SET_N * (72 + 6) - 6 + 24, TK_RADIUS_LG, USURF_PANEL, TK_CARBON);
+    ugfx_surface(nx - 12, ny - 12, nav_w + 24, row_count * (72 + 6) - 6 + 24, TK_RADIUS_LG, USURF_PANEL, TK_CARBON);
+    clip_push(0, (int)ny - 12, (int)(nx + nav_w + 24), row_count * 78 + 18);
     for (int k = 0; k < SET_N; k++) {
         int i = ord[k];
-        float ry = ny + k * (72 + 6);
-        int f = focusable(600 + i, nx, ry, 380, 72, TK_RADIUS_MD, 1);
+        float ry = ny + (k - first) * (72 + 6);
+        int f = focusable(600 + i, nx, ry, nav_w, 72, TK_RADIUS_MD, 1);
         if (f) set_section = i;
         if (set_section == i) {          // the open one: the lit pill and an accent bar at its start
-            ugfx_surface(nx, ry, 380, 72, TK_RADIUS_MD, USURF_LIT, 0);
+            ugfx_surface(nx, ry, nav_w, 72, TK_RADIUS_MD, USURF_LIT, 0);
             ugfx_rrect(nx + 10, ry + 20, 5, 72 - 40, 2.5f, th_light ? LIT_INK : TK_RASPBERRY_LIGHT);
         }
         ugfx_text(UI_FONT_LABEL, nx + 28, vc(UI_FONT_LABEL, ry, 72), set_section == i ? LIT_INK : INK, secs[i]);
         fx_end();
     }
 
-    float px = 524, pw = (float)W - SX - px, y = 160, rg = 14;
+    clip_pop();
+    float px = nx + nav_w + 48, pw = (float)W - SX - px, y = ny, rg = 14;
     char a[48], b[128], c[64];
     float *ss = &scr_scroll[SCR_SETTINGS], *sst = &scr_scroll_t[SCR_SETTINGS];
     if (set_section != SET_THEME && set_section != SET_SAVER && set_section != SET_SYSTEM && set_section != SET_PERF) *sst = 0;   // the long ones scroll (Storage's list scrolls itself)
@@ -7566,7 +7695,7 @@ static void draw_settings(void)
         y -= *ss;
         // Performance: rows of live text; clipped between the top bar and the hints
         // so a value never reads beside the tab pill or through the key hints
-        if (set_section == SET_PERF) clip_push(0, (int)CONTENT_TOP, W, (int)HINT_Y - (int)CONTENT_TOP);
+        if (set_section == SET_PERF || H < 800) clip_push(0, (int)CONTENT_TOP, W, (int)HINT_Y - (int)CONTENT_TOP);
         else clip_push(0, CLIP_TOP, W, H - CLIP_TOP);
         if (set_section == SET_THEME) theme_section(px, y, pw, rg);
         else if (set_section == SET_PERF) perf_section(px, y, pw, rg);
@@ -9060,7 +9189,8 @@ static void draw_dialog(void)
     while (nb < 3 && btn[nb]) nb++;
 
     // measure
-    float pad = 56, cw = dw - 2 * pad;
+    dw = fminf(dw, W - 48);
+    float pad = H < 760 ? 24 : 56, cw = dw - 2 * pad;
     float head_w = cw - 64 - TK_SPACE_3 - (step ? 170 : 0);
     int tl = ugfx_text_lines(UI_FONT_DIALOG, title, head_w, 2);
     float head_h = fmaxf(64, tl * ugfx_line(UI_FONT_DIALOG));
@@ -10106,16 +10236,16 @@ static int mouse_input(const ui_input_t *in, unsigned keys)
     int moved = in->mouse_dx || in->mouse_dy;
     ptr_os = in->pointer_os;
     if (ptr_os) {                                     // the kernel's pointer: position and visibility are its
-        moved = in->pointer_visible && ((float)in->pointer_x != ptr_x || (float)in->pointer_y != ptr_y || !ptr_on);
-        ptr_x = (float)in->pointer_x;
-        ptr_y = (float)in->pointer_y;
+        moved = in->pointer_visible && (((float)in->pointer_x * W / output_w) != ptr_x || ((float)in->pointer_y * H / output_h) != ptr_y || !ptr_on);
+        ptr_x = ((float)in->pointer_x * W / output_w);
+        ptr_y = ((float)in->pointer_y * H / output_h);
         ptr_on = in->pointer_visible;
     } else if (moved) {
         // a little acceleration: slow moves stay precise, flicks cross the screen
         float d = sqrtf((float)(in->mouse_dx * in->mouse_dx + in->mouse_dy * in->mouse_dy));
         float g = 1.0f + clampf((d - 4) / 12.0f, 0, 1.5f);
-        ptr_x = clampf(ptr_x + in->mouse_dx * g, 0, (float)W - 1);
-        ptr_y = clampf(ptr_y + in->mouse_dy * g, 0, (float)H - 1);
+        ptr_x = clampf(ptr_x + in->mouse_dx * g * W / output_w, 0, (float)W - 1);
+        ptr_y = clampf(ptr_y + in->mouse_dy * g * H / output_h, 0, (float)H - 1);
     }
     (void)moved;
     if (in->mouse_down) ptr_wake();                   // a click: the mouse is in use
@@ -10458,6 +10588,7 @@ static void frame_hints(void)
 
 static void draw_frame(const ui_input_t *in, unsigned pressed)
 {
+    layout_size();
     frame_pressed = pressed;
     ulist_seen = 0;
     atab_mem_flush(0);
@@ -10783,6 +10914,7 @@ void ui_frame(long ms, const ui_input_t *in)
     if (!up) return;
     uint64_t t0 = clock_us();
     now_ms = ms;
+    if (ui_wifi_active()) { wifi_frame(in); return; }
     dt = last_ms < 0 ? 1.0f / 60 : clampf((ms - last_ms) / 1000.0f, 0.001f, 0.1f);
     static uint64_t last_t0;
     if (last_t0 && t0) perf_frame_ms = perf_frame_ms * 0.9f + (float)(t0 - last_t0) / 1000.0f * 0.1f;
@@ -10920,7 +11052,8 @@ static void busy_hook(void) { ui_busy_frame(now_ms + 30); }
 
 static int gfx_up(void)
 {
-    if (ugfx_init(W, H)) return -1;
+    if (ugfx_init(output_w, output_h)) return -1;
+    layout_size();
     size_t screen_bytes=(size_t)W*H*4;
     tc_bytes_limit=screen_bytes*8;
     if (tc_bytes_limit<32u*1024u*1024u) tc_bytes_limit=32u*1024u*1024u;
@@ -10946,7 +11079,7 @@ static int gfx_up(void)
 
 int ui_init(int w, int h)
 {
-    W = w; H = h;
+    output_w = W = w; output_h = H = h;
     if (gfx_up()) return -1;
     pin_shell_set_busy_hook(busy_hook);
     prefs_load();

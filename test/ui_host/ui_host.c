@@ -25,6 +25,7 @@
 #include "../../src/ui/ui.h"
 #include "../../src/ui/ui_shell_contract.h"
 
+int ugfx_w(void), ugfx_h(void);
 int pgl_width(void);
 int pgl_height(void);
 static const uint32_t *last_rgba;
@@ -603,6 +604,8 @@ static int host_net_link(ui_net_link_t *o)
     return 0;
 }
 
+#include "wifi_test.inc"
+
 int main(int argc, char **argv)
 {
     outdir = argc > 1 ? argv[1] : ".";
@@ -627,6 +630,7 @@ int main(int argc, char **argv)
 #endif
     if (ui_init(1920, 1080)) { printf("ui_init failed\n"); return 1; }
     { extern int ui_stay; if (getenv("UI_HOST_STAY")) ui_stay = 1; }   // resident: launches return without a suspend/resume
+    if (getenv("UI_HOST_WIFI")) return wifi_test_run();
     const char *steps_buf[512];
     const char **steps = tour;
     if (argc > 2) {
@@ -798,6 +802,17 @@ int main(int argc, char **argv)
                 ui_mock_net_state = s[3] == 'f' ? PIN_NET_NO_LINK : PIN_NET_ONLINE;
             } else host_net_mode = !strcmp(s + 2, "wifi") ? 1 : !strcmp(s + 2, "wired") ? 0 : -1;
         }
+        else if (!strncmp(s, "Z:scale,", 8)) {
+            int scale = atoi(s + 8);
+            debug_check(scale > 0 && ugfx_w() == 192000 / scale && ugfx_h() == 108000 / scale, s);
+            if (strstr(s, ",saved")) {
+                char js[640], field[40];
+                int len = host_store_read("theme.json", js, sizeof js - 1);
+                js[len < 0 ? 0 : len] = 0;
+                snprintf(field, sizeof field, "\"ui_scale\": %d", scale);
+                debug_check(strstr(js, field) != NULL, "saved UI scale");
+            }
+        }
         else if (s[0] == 'D') dump(s + 2);
         else if (s[0] == 'S') state(s + 2);
         else if (s[0] == 'N') navcheck(s + 2);
@@ -960,7 +975,7 @@ int main(int argc, char **argv)
             settle(100);
             int n = ui_test_tabs(names, sizeof names, bar);
             const char *want = s + 12;
-            int fits = bar[0] >= 96 - 0.5f && bar[0] + bar[1] <= bar[2] + 0.5f;
+            int fits = bar[0] >= (ugfx_w() < 1400 ? 32 : 96) - 0.5f && bar[0] + bar[1] <= bar[2] + 0.5f;
             // One expanded tab, equal icon slots everywhere else, Settings last.
             ui_test_info_t state;
             ui_test_info(&state);

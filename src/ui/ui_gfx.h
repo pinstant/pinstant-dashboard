@@ -16,6 +16,7 @@
 
 typedef uint32_t ucol;                       // 0xAARRGGBB
 
+void ugfx_layout(int w, int h); /* logical size, independent of PGL output */
 int  ugfx_init(int w, int h);                // 0 = ok (pgl + atlas up)
 void ugfx_shutdown(void);                    // free everything (before a game)
 int  ugfx_ok(void);

@@ -2,6 +2,21 @@
 
 The official installable Pinstant shell, app ID `org.pinstant.dashboard`. It is a standalone SDK application with its own source, design system, artwork and tests. It owns Home, Games, Emulated, Apps, Store, Settings, collection artwork, shell policy and navigation. It asks the kernel to perform privileged operations using the public SDK shell contract.
 
+## UI scale
+
+Use Settings > Theme > UI scale to change the full dashboard in 25%
+steps from 100% to 200%. The default is 100% except on PS101 (200%).
+The dashboard stores `ui_scale` separately from `text_scale` in theme.json.
+Embedded builds can use the load and save hooks in ui.h. The dashboard
+keeps the physical output size and maps pointer positions and clipping
+to the scaled layout. Games retain their own video settings.
+
+Run the regression tour after building the host preview.
+
+```sh
+UI_HOST_THEME='{"ui_scale":200,"glass":"off"}' /tmp/uih/ui_host /tmp/uih/out test/ui_host/ui_scale.tour
+```
+
 ## Shared dashboard library
 
 Both Store shells link the same static SDK path library, `pindash` in

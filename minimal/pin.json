@@ -3,8 +3,8 @@
   "manifest": {
     "id": "org.pinstant.minimal-dash",
     "title": "Minimal Dash",
-    "version": 1,
-    "version_name": "1.0.0",
+    "version": 2,
+    "version_name": "1.1.0",
     "creator": {
       "id": "pinstant",
       "name": "Pinstant"

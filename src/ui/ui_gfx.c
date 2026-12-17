@@ -29,7 +29,10 @@ void pgl_shutdown(void);
 #define IMG_ID0    14001
 #define IMG_IDS    1999
 
-static int ok, W, H;
+static int ok, W, H, raster_w, raster_h;
+void ugfx_layout(int w, int h) { W = w; H = h; }
+static int device_x(int x) { return (x * raster_w + W/2) / W; }
+static int device_y(int y) { return (y * raster_h + H/2) / H; }
 static float galpha = 1.0f;
 void ugfx_parents_reset(void);
 static unsigned bound = 0xFFFFFFFFu;
@@ -313,7 +316,12 @@ int ugfx_init(int w, int h)
 {
     if (ok) return 0;
     W = w; H = h;
-    pgl_init(w, h);
+#ifdef UI_RASTER_W
+    raster_w = UI_RASTER_W; raster_h = UI_RASTER_H;
+#else
+    raster_w = w; raster_h = h;
+#endif
+    pgl_init(raster_w, raster_h);
     memset(img_used, 0, sizeof img_used);
     bound = 0xFFFFFFFFu;
     ok = 1;
@@ -367,7 +375,7 @@ static int clip_on;
 int ugfx_plain(void) { return !nxf && !clip_on && galpha >= 1; }   // no scale, clip or fade in effect
 void ugfx_begin(void)
 {
-    glViewport(0, 0, W, H);
+    glViewport(0, 0, raster_w, raster_h);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     glOrtho(0, W, H, 0, -1, 1);
@@ -434,7 +442,8 @@ void ugfx_clip(int x, int y, int w, int h)
     if (x + w > W) w = W - x;
     if (y + h > H) h = H - y;
     if (w <= 0 || h <= 0) { x = y = 0; w = h = 1; }
-    glViewport(x, H - (y + h), w, h);
+    int left = device_x(x), bottom = device_y(H-y-h);
+    glViewport(left, bottom, device_x(x+w)-left, device_y(H-y)-bottom);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     glOrtho(x, x + w, y + h, y, -1, 1);
@@ -446,7 +455,7 @@ void ugfx_noclip(void)
 {
     shadow_flush();
     if (!clip_on) return;
-    glViewport(0, 0, W, H);
+    glViewport(0, 0, raster_w, raster_h);
     glMatrixMode(GL_PROJECTION);
     glLoadIdentity();
     glOrtho(0, W, H, 0, -1, 1);
@@ -1000,7 +1009,7 @@ static unsigned backdrop(void)
         flags |= PGL_FX_FINE_BLUR;
 #endif
         int slot = bar_strip ? PGL_FX_BACKDROPS - 1 : bd_n;
-        unsigned t = pgl_fx_backdrop(slot, 0, 0, W, height, flags);
+        unsigned t = pgl_fx_backdrop(slot, 0, 0, raster_w, device_y(height), flags);
         bound = 0xFFFFFFFFu;
         if (t) {
             bd_tex = t; bd_height = height; bd_dim = 0;
@@ -1031,7 +1040,7 @@ void ugfx_freeze_begin(void)
 {
 #if UGFX_FX && defined(PGL_FX_HAS_FULL_LAYER)
     if (!fx_on || frz_open || ugfx_any_drawn() || nxf || clip_on) return;
-    if (pgl_fx_layer_begin(FRZ_SLOT, 0, 0, W, H, PGL_FX_LAYER_FULL | PGL_FX_IF_SAME)) frz_open = frz_used = frz_held = 1;
+    if (pgl_fx_layer_begin(FRZ_SLOT, 0, 0, raster_w, raster_h, PGL_FX_LAYER_FULL | PGL_FX_IF_SAME)) frz_open = frz_used = frz_held = 1;
 #endif
 }
 static void freeze_end_(void)
@@ -1178,7 +1187,7 @@ void ugfx_art_backdrop(void)
 #ifdef PGL_FX_FINE_BLUR
     flags |= PGL_FX_FINE_BLUR;
 #endif
-    art_blur = pgl_fx_backdrop(bd_n, 0, 0, W, H, flags);
+    art_blur = pgl_fx_backdrop(bd_n, 0, 0, raster_w, raster_h, flags);
     if (art_blur) bd_n++;
     bound = 0xFFFFFFFFu;
     ugfx_backdrop_stale();
