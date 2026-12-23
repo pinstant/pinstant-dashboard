@@ -1,6 +1,6 @@
-# Dashboard shader engine
+# Dashboard shader wallpaper helpers
 
-The MIT engine core, format, built-in SPIR-V and idle audio input are unmodified
-from pinstant-shader-engine 05a22d6209582ae22bba9dcd60658823fe79b1a1.
-Refresh the five files together when the package format changes.
-The dashboard owns the offscreen target and never creates a swapchain.
+The shader engine itself (pass logic, SPIR-V, Vulkan) is not part of the dashboard any more:
+the host runs shader packages for every cart through pgl (`pgl/pgl_shader.h`, the SDK's
+`host/shaderpkg`). `idle_motion.h` (MIT, from pinstant-shader-engine) makes the stand-in audio
+input when nothing is playing.

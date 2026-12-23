@@ -1,8 +1,11 @@
-// GL/gl.h - "pgl": the small OpenGL 1.1 subset GLQuake needs, on V3D 4.2.
-// GPL-2.0-or-later (this project). Constant values are the standard OpenGL ones.
+// GL/gl.h - "pgl": immediate and programmable OpenGL subsets, on V3D 4.2.
+// SPDX-License-Identifier: MIT. Constant values are the standard OpenGL ones.
 #ifndef PGL_GL_H
 #define PGL_GL_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 typedef unsigned int  GLenum;
 typedef unsigned char GLboolean;
 typedef unsigned int  GLbitfield;
@@ -233,4 +236,9 @@ void glFogf(GLenum pname, GLfloat param);
 void glFogi(GLenum pname, GLint param);
 void glFogfv(GLenum pname, const GLfloat *params);
 
+#include <GL/pgl_native.h>
+
+#ifdef __cplusplus
+}
+#endif
 #endif

@@ -1,4 +1,4 @@
-// ui_gfx.h - the dashboard's 2D drawing layer on the GPU (pgl -> V3D).
+// ui_gfx.h - the dashboard's 2D drawing layer on the GPU (pgl, served by the host).
 //
 // Everything is a textured, vertex-coloured quad in screen pixels (origin
 // top-left), alpha-blended: one atlas (ui_atlas.c: glyphs, icons, shapes)

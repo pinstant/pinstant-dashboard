@@ -481,6 +481,50 @@ static void debug_suite(const char *mode)
         debug_check(ui_debug_navigate(0,0)==-2&&ui_debug_navigate("unknown",0)==-2&&ui_debug_navigate("dashboard.settings.nope",0)==-2&&ui_debug_navigate("dashboard.home","bad")==-2,"invalid route/id misuse");
         debug_check(ui_debug_navigate("app",0)==-2&&ui_debug_navigate("app","../bad")==-2&&ui_debug_navigate("app","not.installed")==-4,"invalid/missing launch id");
         debug_check(ui_debug_navigate("app","dev.retro.nesbox")==-38,"engine launch unsupported");
+    }else if(!strcmp(mode,"installed")){
+        struct pin_dashboard_info d;
+        float rect[4];
+        cur_pad = 1;
+        unsigned x = ui_pad_xy(1,0,0);
+        debug_check(x == UIK_INFO && ui_pad_xy(0,1,0) == UIK_ALT && ui_pad_xy(1,0,1) == UIK_ALT, "pad shortcuts and keyboard overlay");
+        for (int cart = 0; cart <= 1; cart++) {
+            ui_debug_navigate(cart ? "dashboard.emulated" : "dashboard.games",0); settle(500);
+            ui_test_set_focus(cart ? 1205 : 1200); settle(300);
+            key(x); settle(300); ui_test_info(&t);
+            debug_check(t.npages == 1 && t.page_type == 1, cart ? "X opens cart details" : "X opens game details");
+            key(UIK_BACK); settle(300);
+        }
+        ui_debug_navigate("dashboard.apps",0); settle(500);
+        int app = 4200;
+        while (app < 4232 && ui_test_item_rect(app,rect)) app++;
+        debug_check(app < 4232, "installed app visible");
+        ui_test_set_focus(app); settle(300); key(x); settle(300); ui_test_info(&t);
+        debug_check(t.npages == 1 && t.page_type == 11, "X opens app details");
+        key(UIK_BACK); settle(300);
+        int current = !pin_shell_dashboard_get(0,&d) && d.running ? 0 : 1;
+        int other = 1 - current;
+        ui_test_set_focus(18400 + current); settle(700); dump("installed_dashboards");
+        key(UIK_OK); settle(300); ui_test_info(&t);
+        debug_check(t.npages == 1 && t.focus == 18450, "A opens current dashboard details");
+        key(UIK_OK); settle(300); ui_test_info(&t);
+        debug_check(!t.npages && !t.dlg && t.focus == 18400 + current, "current dashboard returns to Apps");
+        ui_test_set_focus(18400 + other); settle(400); key(x); settle(400);
+        ui_test_info(&t); ui_test_debug_state(&section,id); dump("dashboard_details");
+        debug_check(!pin_shell_dashboard_get(other,&d) && !strcmp(d.id,id) && t.npages == 1 && t.focus == 18451, "X opens correct dashboard");
+        extern int ui_mock_once_calls;
+        key(UIK_OK); settle(200);
+        debug_check(ui_mock_once_calls==1 && !pin_shell_dashboard_get(current,&d) && d.running,
+                    "Open once targets the selected dashboard without changing the default");
+        key(UIK_RIGHT); settle(200); ui_test_info(&t);
+        debug_check(t.focus==18450, "Make default remains a separate action");
+        key(UIK_OK); settle(300); ui_test_info(&t);
+        debug_check(t.dlg && t.focus == 900, "switch defaults to Cancel");
+        key(UIK_BACK); settle(300);
+        debug_check(!pin_shell_dashboard_get(other,&d) && !d.running, "cancel keeps dashboard");
+        key(UIK_OK); settle(300); ui_test_set_focus(901); key(UIK_OK); settle(300);
+        debug_check(!pin_shell_dashboard_get(other,&d) && d.running, "confirm selects dashboard");
+        ui_mock_debug_calls(&launch,&resume,&quit,id);
+        debug_check(!launch && !resume && !quit, "details did not launch an app");
     }else if(!strcmp(mode,"duo")){
         const char *game = "com.idsoftware.quake";
         ui_duo_launch = mock_duo;
@@ -495,7 +539,7 @@ static void debug_suite(const char *mode)
         debug_check(!ui_test_item_rect(15, rect), "Home shows Play Duo for the selected game");
         dump("duo_home");
         key(UIK_ALT); ui_test_info(&t);
-        debug_check(t.dlg && !duo_calls, "shelf X opens picker");
+        debug_check(t.dlg && !duo_calls, "shelf Y opens picker");
         key(UIK_BACK);
         ui_test_set_focus(10); settle(200); key(UIK_RIGHT); ui_test_info(&t);
         debug_check(t.focus == 15, "Home places Play Duo before Details");
@@ -511,7 +555,7 @@ static void debug_suite(const char *mode)
         ui_debug_navigate("dashboard.emulated", 0); settle(500);
         ui_test_set_focus(1205); settle(300);
         key(UIK_ALT); ui_test_info(&t);
-        debug_check(t.dlg && !duo_calls, "cart X opens picker for an engine-run game");
+        debug_check(t.dlg && !duo_calls, "cart Y opens picker for an engine-run game");
         key(UIK_BACK);
         ui_debug_navigate("dashboard.store", 0); settle(500);
         ui_test_store_page(game);
@@ -606,6 +650,41 @@ static int host_net_link(ui_net_link_t *o)
 
 #include "wifi_test.inc"
 
+static int host_polls;
+static void poll_update(void) { ++host_polls; }
+static int host_services(void)
+{
+    struct pin_dash_services cfg = { .size=sizeof cfg, .default_scale=200,
+        .delivery="Use the card exporter on a computer.", .poll_updates=poll_update };
+    assert(ui_bind_services(NULL) < 0);
+    cfg.size--;
+    assert(ui_bind_services(&cfg) < 0);
+    cfg.size++;
+    cfg.capabilities = PIN_DASH_INSTALL;
+    assert(ui_bind_services(&cfg) < 0);
+    cfg.capabilities = PIN_DASH_BROWSE | PIN_DASH_INSTALL;
+    assert(ui_bind_services(&cfg) < 0);
+    cfg.capabilities = PIN_DASH_AUTO_UPDATE;
+    assert(ui_bind_services(&cfg) < 0);
+    cfg.capabilities = 0;
+    return ui_bind_services(&cfg);
+}
+static int host_services_run(void)
+{
+    cur_pad = 1;
+    settle(450);
+    assert(host_polls && ugfx_w() == 960 && ugfx_h() == 540);
+    const char *pages[] = { "dashboard.store", "dashboard.settings.stores",
+        "dashboard.settings.network", "dashboard.settings.system" };
+    for (int i = 0; i < 4; ++i) {
+        assert(!ui_debug_navigate(pages[i], NULL));
+        settle(500);
+        dump(pages[i]);
+    }
+    puts("Dashboard services passed");
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     outdir = argc > 1 ? argv[1] : ".";
@@ -628,8 +707,10 @@ int main(int argc, char **argv)
     extern void pin_dashboard_set_layout(const struct pin_dash_layout *);
     pin_dashboard_set_layout(&minimal_layout);
 #endif
+    if (getenv("UI_HOST_SERVICES") && host_services()) return 1;
     if (ui_init(1920, 1080)) { printf("ui_init failed\n"); return 1; }
     { extern int ui_stay; if (getenv("UI_HOST_STAY")) ui_stay = 1; }   // resident: launches return without a suspend/resume
+    if (getenv("UI_HOST_SERVICES")) return host_services_run();
     if (getenv("UI_HOST_WIFI")) return wifi_test_run();
     const char *steps_buf[512];
     const char **steps = tour;

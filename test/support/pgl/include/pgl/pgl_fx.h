@@ -97,7 +97,7 @@ void pgl_fx_tex2(unsigned texture);
  * texture name, valid until the next pgl_swap (bind it or pass it to
  * pgl_fx_tex2), or 0 if unavailable. Texture coordinates 0..1 span the
  * rectangle; sample it GL_LINEAR.
- * How it is made (V3D): the draws so far are run again into a target 1/4 the
+ * How it is made (the Pi's V3D renderer; others match it): the draws so far are run again into a target 1/4 the
  * size, then blurred down twice and up once. With PGL_FX_REUSE the result of
  * the previous frame is kept (the caller knows nothing behind changed).
  * With PGL_FX_IF_SAME pgl decides: the copy is kept while the draws before

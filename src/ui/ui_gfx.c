@@ -1,5 +1,5 @@
-// ui_gfx.c - the dashboard's 2D drawing layer on pgl (V3D on the Pi, the
-// software reference rasteriser in the host preview). See ui_gfx.h.
+// ui_gfx.c - the dashboard's 2D drawing layer on pgl (whatever GPU the host
+// serves pgl with, or the software reference rasteriser in the host preview). See ui_gfx.h.
 // SPDX-License-Identifier: MIT
 
 #include <GL/gl.h>
@@ -11,7 +11,7 @@
 #include "ui_tokens.h"
 // pgl's effect programs, when the SDK this is built with has them.
 #if defined(__has_include)
-#if __has_include(<pgl/pgl_fx.h>)
+#if !defined(UI_NO_FX) && __has_include(<pgl/pgl_fx.h>)
 #include <pgl/pgl_fx.h>
 #define UGFX_FX 1
 #endif

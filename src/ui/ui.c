@@ -114,7 +114,7 @@ static int look_dim = 75;
 // 0.5 to 2.3 ms of GPU time to frames that take 5 to 9 ms; each blurred copy of the screen is
 // about 1.5 ms and a frame takes two to four of them. A theme.json that names a choice keeps it.
 static int look_ring = URING_SMOKE;            // ... > Highlight: what ugfx draws (smoke, or not)
-// ... > Highlight, the style (the project owner, 12-13: more than smoke and outline). Smoke is ugfx's ring;
+// ... > Highlight, the style (James, 12-13: more than smoke and outline). Smoke is ugfx's ring;
 // the others are drawn here (focus_style()) from soft 9-slices and lines: no full-screen pass.
 enum { HL_OUTLINE, HL_SMOKE, HL_GLOW, HL_NEON, HL_SHIMMER, HL_LIFT, HL_UNDERLINE, HL_N };
 static int look_hl = HL_SMOKE;
@@ -238,10 +238,29 @@ void (*ui_osk_close)(void);
 
 static int W = 1920, H = 1080, up;
 static int output_w, output_h;
-#ifndef UI_DEFAULT_SCALE
-#define UI_DEFAULT_SCALE 100
-#endif
-static int ui_scale = UI_DEFAULT_SCALE;
+// The packaged shell uses the SDK store. Embedded shells advertise their
+// available operations explicitly and may supply a separate update transport.
+static struct pin_dash_services host = {
+    sizeof host, PIN_DASH_FULL, 100, 2, NULL, NULL, NULL, NULL,
+    pin_shell_store_get, pin_shell_store_update, NULL
+};
+static int has_service(unsigned mask) { return (host.capabilities & mask) == mask; }
+int ui_bind_services(const struct pin_dash_services *s)
+{
+    if (!s || s->size < sizeof host || s->default_scale < 100 || s->default_scale > 200 ||
+        s->default_scale % 25 || s->uploads_per_frame > 32 ||
+        ((s->capabilities & PIN_DASH_INSTALL) &&
+         (!(s->capabilities & PIN_DASH_BROWSE) || !s->install || !s->update)) ||
+        ((s->capabilities & PIN_DASH_AUTO_UPDATE) && !(s->capabilities & PIN_DASH_INSTALL))) return -1;
+    host = *s;
+    return 0;
+}
+static int store_request(const char *id, int update)
+{
+    if (!has_service(PIN_DASH_INSTALL) || !id || !id[0]) return -1;
+    return update ? host.update(id) : host.install(id);
+}
+static int ui_scale = 100;
 int (*ui_scale_load)(void);
 int (*ui_scale_save)(int percent);
 static void layout_size(void)
@@ -303,7 +322,7 @@ enum { LIC_APP, LIC_STORE, LIC_SYSTEM };         // where a licence page's facts
 
 enum { PG_NONE, PG_GAME, PG_STORE_GAME, PG_CREATOR, PG_SIGNIN, PG_SHOT, PG_TOOLKIT, PG_SYSTEM, PG_LIBRARY,
        PG_LICENCE, PG_LICTEXT,
-       PG_ITEM };                        // an installed engine, app, screen saver or store bridge: its own page         // licence and links of a game (page_t.shot: LIC_APP/STORE/SYSTEM), its full text
+       PG_ITEM, PG_DASHBOARD };                        // an installed engine, app, screen saver or store bridge: its own page         // licence and links of a game (page_t.shot: LIC_APP/STORE/SYSTEM), its full text
 typedef struct {
     int type;
     char id[65];
@@ -360,7 +379,7 @@ static int input_holder(void);
 static int screen_held(void) { return held_by != 1 && cur_zone != 2; }   // registering the screen while it lacks input
 static long focus_t0 = -100000;
 static int key_info;             // "I" pressed this frame (Details)
-static int key_alt;              // R / pad X: Play Duo on game tiles, new code at sign-in
+static int key_alt;              // R / pad Y: Play Duo on game tiles, new code at sign-in
 static int take_lr;              // the next item() takes Left/Right (slider, choice)
 static int adj;                  // -1/+1: Left/Right on a focused lr item this frame
 #define ID_TAB(i)    (100 + (i))
@@ -1651,8 +1670,8 @@ static thumb_t *thumb_prepare(const char *key, struct pin_image im, float round,
 }
 static tce_t *tc_add_thumb(const char *key, thumb_t *p)
 {
-    // V3D reserves a full mip chain even for level-zero-only textures, so
-    // account for the allocation rather than just the uploaded pixels.
+    // A host GPU may reserve a full mip chain even for level-zero-only
+    // textures (the Pi 400's does), so account for the allocation rather than just the uploaded pixels.
     size_t bytes=tc_image_bytes(p->tw,p->th,512);
     if (!tc_reserve(bytes)) return 0;
     tce_t *e=tc_take(); if (!e) return 0;
@@ -1874,6 +1893,8 @@ enum { TO_OK, TO_WARN, TO_INFO };
 int (*ui_store_read)(const char *name, char *buf, int cap);
 static int pf_store_read(const char *name, char *buf, int cap) { uint64_t t = pf_now(); int r = ui_store_read(name, buf, cap); pf_add(PF_STORE_IO, t); return r; }
 int (*ui_store_write)(const char *name, const char *buf, int len);
+int (*ui_saver_cfg_read)(char *buf, int cap);
+int (*ui_saver_cfg_write)(const char *buf, int len);
 const struct ui_auto_games_api *ui_auto_games;
 static int auto_games_on = 1, auto_games_save_error;
 static int auto_games_working, auto_games_progress = -1;
@@ -1954,7 +1975,7 @@ static int devb_set_keep(int on)
 static void prefs_apply(void)
 {
     pin_shell_ui_sound_level(snd_on ? snd_vol : 0);
-    if (ui_auto_games && ui_auto_games->set_enabled) ui_auto_games->set_enabled(auto_games_on);
+    if (has_service(PIN_DASH_AUTO_UPDATE) && ui_auto_games && ui_auto_games->set_enabled) ui_auto_games->set_enabled(auto_games_on);
 }
 static int keep_vers;                    // dashboard.json "keep_versions": 0 all (default), 1 the previous one, 2 none
 static void prefs_load(void)
@@ -2011,7 +2032,7 @@ static void auto_games_poll(void)
     auto_games_working = 0;
     auto_games_progress = -1;
     auto_games_text[0] = 0;
-    if (!ui_auto_games || !ui_auto_games->status) return;
+    if (!has_service(PIN_DASH_AUTO_UPDATE) || !ui_auto_games || !ui_auto_games->status) return;
     auto_games_working = ui_auto_games->status(auto_games_text, (int)sizeof auto_games_text, &auto_games_progress) > 0;
     auto_games_text[sizeof auto_games_text - 1] = 0;
     if (auto_games_progress < 0) auto_games_progress = -1;
@@ -2020,7 +2041,7 @@ static void auto_games_poll(void)
     else if (!auto_games_text[0]) snprintf(auto_games_text, sizeof auto_games_text, "Updating games");
 }
 
-static void snd(int id) { if (snd_on) pin_shell_ui_sound(id); }
+static void snd(int id) { if (has_service(PIN_DASH_UI_SOUND) && snd_on) pin_shell_ui_sound(id); }
 
 // Background (Settings > Theme): plain, a gradient from the accent, or a
 // picture saved in system/config. A picture is cropped, scaled, blurred and
@@ -2032,11 +2053,27 @@ static char bg_name[48] = UI_BG_BUILTIN;
 static utex bg_tex;
 // The shader overrides the static theme. Its own dimmer leaves the picture
 // settings intact, including when changing from one shader to another.
-int (*ui_shader_frame)(const char *id, unsigned texture, float *u, float *v);
+int (*ui_shader_frame)(const char *id, unsigned texture, float *u, float *v, ui_shader_size_t *sz);
 static char bg_shader[65], bg_running[65];
 static int shader_dim = 40, shader_trial, shader_drawn;
 static utex shader_tex;
 static float shader_u, shader_v;
+static float perf_cpu_ms, perf_frame_ms;  // the dashboard's own frame (ui_frame): CPU work, time between frames
+// Its size: the host picks it from the wallpaper's own work against a budget that is a
+// share of the dashboard's frame, so the dashboard keeps its frame rate. Settings >
+// Theme > "Shader frame rate": every frame (60) or every other frame (30, twice the budget
+// on the frames it renders).
+#define WALL_BUDGET_MS      5.0f    // of a 16.7 ms frame
+#define WALL_BUDGET_BUSY_MS 2.0f    // while the dashboard itself is busy (glass, blur, a heavy page)
+#define WALL_MAX_W 1280             // the largest wallpaper picture (or the display, if smaller)
+#define WALL_MAX_H 720
+static int shader_fps = 60;         // 60 or 30
+static ui_shader_size_t shader_sz;
+static float shader_ms;             // the wallpaper's own time in the dashboard's frame (recent average)
+static long shader_busy_until;      // now_ms until which the budget stays low
+static unsigned shader_saved_w;     // the width remembered for bg_running
+static long shader_saved_at;
+#define WALL_SIZES "wallpaper_sizes.txt"   // "<shader id> <width>" lines: the size each shader settled at
 static int theme_save(void);
 static void toast(int kind, int icon, const char *title, const char *sub);
 
@@ -2055,8 +2092,10 @@ static void shader_stop(void)
 {
     if (bg_running[0]) {
         ugfx_tex_free(&shader_tex);
-        ui_shader_frame(NULL, 0, NULL, NULL);
+        ui_shader_frame(NULL, 0, NULL, NULL, NULL);
         bg_running[0] = 0;
+        memset(&shader_sz, 0, sizeof shader_sz);
+        shader_ms = 0;
     }
     shader_disarm();
 }
@@ -2066,9 +2105,69 @@ static void shader_revert(void)
     theme_save();
     toast(TO_WARN, UI_ICON_ALERT, "Shader unavailable", "Restored the previous background.");
 }
+// The width a shader settled at last time (0: none).
+static unsigned shader_size_load(const char *id)
+{
+    char b[1024];
+    int n = ui_store_read ? pf_store_read(WALL_SIZES, b, (int)sizeof b - 1) : -1;
+    if (n <= 0) return 0;
+    b[n] = 0;
+    size_t k = strlen(id);
+    for (char *l = b; l && *l; l = strchr(l, '\n'), l = l ? l + 1 : 0)
+        if (!strncmp(l, id, k) && l[k] == ' ') return (unsigned)strtoul(l + k + 1, 0, 10);
+    return 0;
+}
+static void shader_size_save(const char *id, unsigned w)
+{
+    if (!ui_store_write || !ui_store_read) return;
+    char b[1024], o[1100];
+    int n = pf_store_read(WALL_SIZES, b, (int)sizeof b - 1), m = 0, lines = 0;
+    b[n > 0 ? n : 0] = 0;
+    m = snprintf(o, sizeof o, "%s %u\n", id, w);
+    size_t k = strlen(id);
+    for (char *l = b; *l && lines < 15; ) {       // the others, newest first; at most 16 shaders
+        char *e = strchr(l, '\n');
+        size_t len = e ? (size_t)(e - l) : strlen(l);
+        if (len && !(len > k && !strncmp(l, id, k) && l[k] == ' ') && m + (int)len + 1 < (int)sizeof o) {
+            memcpy(o + m, l, len); m += (int)len; o[m++] = '\n'; lines++;
+        }
+        if (!e) break;
+        l = e + 1;
+    }
+    ui_store_write(WALL_SIZES, o, m);
+}
+// The wallpaper's share of this frame: WALL_BUDGET_MS, or WALL_BUDGET_BUSY_MS for a second
+// after the dashboard's frames got late: 3 of the last 8 missed their display refresh. A lone
+// stall (a rescan in poll) does not count. (Its CPU time is no guide: ui_frame's time includes
+// pgl_swap's wait for the display.) Changes are logged.
+static float shader_budget(void)
+{
+    static uint64_t last_t;
+    static unsigned late_bits;
+    static int was_busy = -1;
+    uint64_t t = ui_clock_us ? ui_clock_us() : 0;
+    float gap = last_t && t > last_t ? (float)((t - last_t) / 1000.0) : 16.7f;
+    last_t = t;
+    float per = shader_fps == 30 ? 2.0f : 1.0f;   // at 30 fps a call spans two frames
+    late_bits = (late_bits << 1) | (gap > 18.5f * per && gap < 250.0f);
+    int late = 0;
+    for (unsigned b = late_bits & 0xFF; b; b &= b - 1) late++;
+    if (late >= 3) shader_busy_until = now_ms + 1000;
+    int busy = now_ms < shader_busy_until;
+    if (busy != was_busy && ui_log_hook) {
+        char m[160];
+        snprintf(m, sizeof m, "dashboard: wallpaper budget %.0f ms (%s: %d of the last 8 frames late; wallpaper %.1f ms)",
+                 (double)((busy ? WALL_BUDGET_BUSY_MS : WALL_BUDGET_MS) * per), busy ? "busy" : "calm", late, (double)shader_ms);
+        ui_log_hook(m);
+    }
+    was_busy = busy;
+    return (busy ? WALL_BUDGET_BUSY_MS : WALL_BUDGET_MS) * per;
+}
 static void shader_prepare(void)
 {
     if (!bg_running[0]) return;
+    // 30 fps: every other frame keeps the last picture (the texture holds it)
+    if (shader_fps == 30 && shader_tex.id && shader_sz.w && (frame_no & 1)) { shader_drawn = 1; return; }
     if (!shader_tex.id) {
         // A GPU crash before the first successful frames must never trap
         // the next dashboard launch in a loop.
@@ -2076,7 +2175,24 @@ static void shader_prepare(void)
         shader_trial = 8;
         if (ugfx_stream_name(&shader_tex, W, H)) goto fail;
     }
-    if (ui_shader_frame(bg_running, shader_tex.id, &shader_u, &shader_v) < 0) goto fail;
+    if (!shader_sz.w) {                           // starting: the size it settled at last time
+        shader_saved_w = shader_size_load(bg_running);
+        shader_saved_at = now_ms;
+    }
+    shader_sz.budget_ms = shader_budget();
+    shader_sz.max_w = W < WALL_MAX_W ? (unsigned)W : WALL_MAX_W;
+    shader_sz.max_h = H < WALL_MAX_H ? (unsigned)H : WALL_MAX_H;
+    shader_sz.start_w = shader_saved_w;
+    uint64_t t = ui_clock_us ? ui_clock_us() : 0;
+    if (ui_shader_frame(bg_running, shader_tex.id, &shader_u, &shader_v, &shader_sz) < 0) goto fail;
+    float ms = t ? (float)((ui_clock_us() - t) / 1000.0) : 0;
+    shader_ms = shader_ms > 0 ? shader_ms * 0.9f + ms * 0.1f : ms;
+    // remember the size it runs at, at most every 10 s and only when it changed
+    if (shader_sz.dyn && shader_sz.w != shader_saved_w && now_ms - shader_saved_at > 10000) {
+        shader_size_save(bg_running, shader_sz.w);
+        shader_saved_w = shader_sz.w;
+        shader_saved_at = now_ms;
+    }
     shader_drawn = 1;
     return;
 fail:
@@ -2403,7 +2519,7 @@ static void theme_load(void)
 {
     char js[640];
     int light = 0, acc = 0;
-    int scale = ui_scale_load ? ui_scale_load() : UI_DEFAULT_SCALE;
+    int scale = ui_scale_load ? ui_scale_load() : (int)host.default_scale;
     int n = ui_store_read ? pf_store_read("theme.json", js, (int)sizeof js - 1) : -1;
     if (n > 0) {
         js[n] = 0;
@@ -2451,12 +2567,13 @@ static void theme_load(void)
             }
             shader_dim = pref_int(b, "shader_dim", 40);
             if (shader_dim < 0 || shader_dim > 80) shader_dim = 40;
+            shader_fps = pref_int(b, "shader_fps", 60) == 30 ? 30 : 60;
             bg_dim = pref_int(b, "dim", bg_dim);
             bg_blur = pref_int(b, "blur", bg_blur);
         }
         if (bg_kind == BG_PICTURE && !bg_name[0]) bg_kind = BG_PLAIN;
     }
-    ui_scale = scale >= 100 && scale <= 200 && scale % 25 == 0 ? scale : UI_DEFAULT_SCALE;
+    ui_scale = scale >= 100 && scale <= 200 && scale % 25 == 0 ? scale : (int)host.default_scale;
     layout_size();
     theme_apply(light, acc);
     bg_dirty = 1;
@@ -2465,15 +2582,15 @@ static int theme_save(void)
 {
     bg_dirty = 1;
     if (!ui_store_write) return -1;
-    char js[640];
+    char js[768];
     int n = snprintf(js, sizeof js,
         "{\"mode\": \"%s\", \"accent\": \"#%06x\", \"accent_id\": \"%s\", \"text_scale\": %d, \"ui_scale\": %d, \"reduce_motion\": %s,\n"
         " \"glass\": \"%s\", \"glass_blur\": %d, \"glass_blur_pct\": %d, \"glass_dim\": %d, \"highlight\": \"%s\", \"effects\": \"%s\",\n"
-        " \"background\": {\"kind\": \"%s\", \"path\": \"%s\", \"dim\": %d, \"blur\": %d, \"shader\": \"%s\", \"shader_dim\": %d}}\n",
+        " \"background\": {\"kind\": \"%s\", \"path\": \"%s\", \"dim\": %d, \"blur\": %d, \"shader\": \"%s\", \"shader_dim\": %d, \"shader_fps\": %d}}\n",
         th_light ? "light" : "dark", (unsigned)(accents[th_accent].core & 0xFFFFFFu), accents[th_accent].id, text_scale, ui_scale,
         reduce_motion ? "true" : "false", look_glass == UGLASS_OFF ? "off" : look_glass == UGLASS_BLUR ? "blur" : "simple", blur_legacy(look_blur), look_blur, look_dim,
         hl_key[look_hl], look_quality == UQUALITY_HIGH ? "high" : "balanced", bg_kind == BG_GRADIENT ? "gradient" : bg_kind == BG_PICTURE ? "image" : "solid",
-        bg_kind == BG_PICTURE ? bg_name : "", bg_dim, bg_blur, bg_shader, shader_dim);
+        bg_kind == BG_PICTURE ? bg_name : "", bg_dim, bg_blur, bg_shader, shader_dim, shader_fps);
     return n > 0 && n < (int)sizeof js ? ui_store_write("theme.json", js, n) : -1;
 }
 typedef struct { char title[64], sub[80]; int icon, kind; long t0; } toast_t;
@@ -2523,7 +2640,7 @@ static int prune_versions(int policy, int go, uint64_t *bytes)
 static void versions_policy(void)
 {
     static uint32_t seen;
-    if (!keep_vers || !pin_shell_version_remove) return;
+    if (!has_service(PIN_DASH_VERSIONS) || !keep_vers || !pin_shell_version_remove) return;
     uint32_t g = pin_shell_versions_generation();
     if (g == seen) return;
     seen = g;
@@ -2537,7 +2654,8 @@ enum { DLG_NONE, DLG_FOREIGN, DLG_UNREADABLE, DLG_FORMAT1, DLG_FORMAT2, DLG_PROG
        DLG_SAVER, DLG_APP, DLG_APP_CONFIRM, DLG_APP_JOB, DLG_SWITCH, DLG_DUO, DLG_PHONE, DLG_SAVES, DLG_CLOUD, DLG_DEVMODE, DLG_ADOPT_UPDATE,
        DLG_QR,                           // a web link as a QR code (until there is a browser)
        DLG_JUMP_SYS,                     // Carts: jump to a system's section
-       DLG_ENGINE };                     // a system's page: choose the engine its games run on
+       DLG_ENGINE,                       // a system's page: choose the engine its games run on
+       DLG_PSET };                       // Settings > <platform>: a host setting that asks first (PIN_PSET_F_CONFIRM)
 static int dev_want;                       // DLG_DEVMODE: 1 turning developer mode on, 0 off
 const ui_storage_t *ui_storage;          // Settings > Storage (the shell sets it; NULL = not available)
 int (*ui_launch_quit_ok)(const char *id);  // launch, quitting a game that can't be suspended (NULL = not available)
@@ -2958,7 +3076,7 @@ static void art_fade(float x, float y, float w, float h)
     ugfx_rect_grad(x, y + h * 0.87f, w, h * 0.13f + 1, ucol_a(v, 0.7f), v);
     if (th_light && y <= 0) ugfx_rect_grad(x, y, w, 200, ucol_a(v, 0.84f), v0);   // light: the top bar's text sits on the light fade
 }
-// ---- The selected item's hero as the page's background (the project owner, 2026-12-13):
+// ---- The selected item's hero as the page's background (James, 2026-12-13):
 // whenever the focused thing is a game, cart or app (or a system on Carts) that
 // has art, its hero fills the screen, 16:9 cover-scaled with the top right kept
 // (the SDK hero art guide: wider art loses its left side, taller art its
@@ -3071,12 +3189,12 @@ static void round_corners(float x, float y, float w, float h, float r, ucol bg)
 // Shared artwork geometry and control for game collections (apps keep their cards).
 static float game_art_height(float w) { return w * (games_covers ? 1.5f : 9.0f / 16); }
 // Grids of cards (Games, Carts, a system's page, Apps, the Store, the library):
-// 20 px between two cards' panels across and down (the project owner, 2026-12-13: the same
+// 20 px between two cards' panels across and down (James, 2026-12-13: the same
 // both ways, 10 px more than before). The card's glass reaches CARD_PAD (7)
 // past its art on each side, so the art is 20 + 2 * 7 apart across.
 #define CARD_COL_GAP (20 + 2 * 7)
 // Columns for a grid that had `want` across the content width: fewer, bigger
-// cards rather than smaller ones than the old 24 px gap gave (the project owner: fewer
+// cards rather than smaller ones than the old 24 px gap gave (James: fewer
 // cards on the screen is fine; the tiles are never shrunk).
 static int grid_cols(int want)
 {
@@ -3125,7 +3243,7 @@ static float card_info(float x, float y, float w, const char *title, const char 
     y += 14;
     float tx = x;
     int sys_named = 0;
-    // the engine's wordmark at the card's bottom right (card_close) is enough: no icon here too (the project owner, 12-13)
+    // the engine's wordmark at the card's bottom right (card_close) is enough: no icon here too (James, 12-13)
     if (format && format[0] && !(card_cur.fmt && card_cur.fmt[0])) {
         const tce_t *e = engine_art(format, card_cur.engine, PIN_ART_ICON);
         if (e) {
@@ -4170,17 +4288,16 @@ static void draw_top_bar(int backdrop)
     if (ugfx_glass() && status_left < W - SX && status_left >= test_tabbar[0] + test_tabbar[1] + 22)
         ugfx_surface(status_left - 22, BAR_CY - 28, (float)W - SX + 22 - (status_left - 22), 56, 28, USURF_BAR, GLASS);
     float rx = (float)W - SX;
-#ifdef PIN_PROFILE_UEFI
-    extern const char *lan_status(void), *lan_progress(void), *lan_build(void);
-    const char *progress = lan_progress();
-    const char *status = progress ? progress : lan_status();
-    float sw = fminf(276, ugfx_text_w(UI_FONT_META_BOLD, status));
-    if (mode == 3 && rx - sw - 18 - atab_status_w() >= test_tabbar[0] + test_tabbar[1]) {
-    ugfx_text_fit(UI_FONT_META_BOLD, rx - sw, BAR_CY - ugfx_line(UI_FONT_META_BOLD)/2,
-                  progress ? TK_RASPBERRY_LIGHT : INK, status, 276);
-    rx -= sw + 18;
+    const char *progress = host.progress ? host.progress() : NULL;
+    const char *status = progress ? progress : host.status ? host.status() : NULL;
+    if (status && *status) {
+        float sw = fminf(276, ugfx_text_w(UI_FONT_META_BOLD, status));
+        if (mode == 3 && rx - sw - 18 - atab_status_w() >= test_tabbar[0] + test_tabbar[1]) {
+            ugfx_text_fit(UI_FONT_META_BOLD, rx - sw, BAR_CY - ugfx_line(UI_FONT_META_BOLD)/2,
+                          progress ? TK_RASPBERRY_LIGHT : INK, status, 276);
+            rx -= sw + 18;
+        }
     }
-#endif
     int64_t t = pin_shell_time();
     if (mode >= 2 && t > 0) {
         char clk[8];
@@ -4189,7 +4306,7 @@ static void draw_top_bar(int backdrop)
         rx -= text_r(UI_FONT_TILE, rx, BAR_CY - ugfx_line(UI_FONT_TILE) / 2, INK, clk) + 22;
         ugfx_tnum(0);
     }
-    {                                                   // developer mode: a DEV badge (read once a second)
+    if (has_service(PIN_DASH_PAIRING)) {                // developer mode: a DEV badge (read once a second)
         static int dev_on;
         static long dev_t = -100000;
         if (now_ms - dev_t >= 1000) { struct pin_remote_info ri; pin_shell_remote(&ri); dev_on = ri.enabled; dev_t = now_ms; }
@@ -4200,19 +4317,21 @@ static void draw_top_bar(int backdrop)
             rx -= bw + 22;
         }
     }
-    struct pin_shell_net_info nt;
-    pin_shell_net(&nt);
-    int online = nt.state == PIN_NET_ONLINE;
-    if (mode == 3 && ac.state == PIN_ACCT_SIGNED_IN) {
-        ugfx_icon(online ? UI_ICON_CLOUD_CHECK : UI_ICON_CLOUD_OFF, rx - 28, BAR_CY - 14, 28, online ? TK_SUCCESS : MUTED);
+    if (has_service(PIN_DASH_NETWORK)) {
+        struct pin_shell_net_info nt;
+        pin_shell_net(&nt);
+        int online = nt.state == PIN_NET_ONLINE;
+        if (mode == 3 && ac.state == PIN_ACCT_SIGNED_IN) {
+            ugfx_icon(online ? UI_ICON_CLOUD_CHECK : UI_ICON_CLOUD_OFF, rx - 28, BAR_CY - 14, 28, online ? TK_SUCCESS : MUTED);
+            rx -= 28 + 22;
+        }
+        ui_net_link_t current_link = {0};
+        if (online && ui_net_link && !ui_net_link(&current_link) && current_link.wifi)
+            wifi_bars(rx - 28, BAR_CY - 14, 28, current_link.rssi_dbm, TK_SUCCESS);
+        else ugfx_icon(online ? UI_ICON_WIRED : UI_ICON_OFFLINE, rx - 28, BAR_CY - 14, 28,
+                  online ? TK_SUCCESS : nt.state == PIN_NET_CONNECTING ? TK_WARNING : MUTED);
         rx -= 28 + 22;
     }
-    ui_net_link_t current_link = {0};
-    if (online && ui_net_link && !ui_net_link(&current_link) && current_link.wifi)
-        wifi_bars(rx - 28, BAR_CY - 14, 28, current_link.rssi_dbm, TK_SUCCESS);
-    else ugfx_icon(online ? UI_ICON_WIRED : UI_ICON_OFFLINE, rx - 28, BAR_CY - 14, 28,
-              online ? TK_SUCCESS : nt.state == PIN_NET_CONNECTING ? TK_WARNING : MUTED);
-    rx -= 28 + 22;
     int cs = card_state();
     if (cs == PIN_CARD_BUSY) spinner(rx - 14, BAR_CY, 28, MUTED);
     else ugfx_icon(cs == PIN_CARD_NONE ? UI_ICON_CARD_MISSING : UI_ICON_CARD, rx - 28, BAR_CY - 14, 28,
@@ -4253,8 +4372,8 @@ static int hint_action(const char *k)
 {
     if (!strcmp(k, "Enter")) return PIN_HINT_CONFIRM;
     if (!strcmp(k, "Esc")) return PIN_HINT_BACK;
-    if (!strcmp(k, "I")) return PIN_HINT_INFO;
-    if (!strcmp(k, "R")) return PIN_HINT_ALT;
+    if (!strcmp(k, "I")) return PIN_HINT_X;
+    if (!strcmp(k, "R")) return PIN_HINT_Y;
     if (!strcmp(k, "Tab")) return PIN_HINT_TABS;
     if (!strcmp(k, "\xE2\x86\x90\xE2\x86\x92")) return PIN_HINT_LEFT_RIGHT;
     if (!strcmp(k, "\xE2\x86\x91\xE2\x86\x93")) return PIN_HINT_UP_DOWN;
@@ -4459,7 +4578,7 @@ static void web_commands(void)
             int have = installed_version(c.game);
             if (have >= 0 && have >= c.version) { web_report(&c, UI_WEBST_INSTALLED, 100, "already installed"); continue; }
             if (card_state() != PIN_CARD_READY) { web_report(&c, UI_WEBST_FAILED, 0, "no game card ready"); continue; }
-            if ((have >= 0 ? pin_shell_store_update(c.game) : pin_shell_store_get(c.game)) != 0) {
+            if (store_request(c.game, have >= 0) != 0) {
                 web_report(&c, UI_WEBST_FAILED, 0, "not available from the store");
                 continue;
             }
@@ -4565,7 +4684,7 @@ static int engine_waiting(const char *format)
 }
 static int store_ready(void)
 {
-    if (pin_shell_store_state() != PIN_STORE_READY) return 0;
+    if (!has_service(PIN_DASH_BROWSE) || pin_shell_store_state() != PIN_STORE_READY) return 0;
     if (!store_inited) { store_inited = 1; store_apply_filter(); }
     if (search_dirty) { search_dirty = 0; store_apply_filter(); }
     store_refresh(0);
@@ -4762,6 +4881,7 @@ static void draw_home(void)
     float x = SX, y = 196 - hs;
     if (sel >= 0 || paused) {
         struct pin_app_info *g = sel >= 0 ? &games[sel] : 0;
+        if (key_info && focus >= 10 && focus <= 17 && game_index(hid) >= 0) push_page(PG_GAME, hid);
         y += game_logo(hid, htitle, x, y, 640, 220, 1) + 20;
         char meta[160], d[40];
         const ui_cloud_conflict_t *hc = paused ? conflict_of(pid) : 0;
@@ -4863,7 +4983,7 @@ static void draw_home(void)
     // suspended games first (the one the hero would show, then the rest), then recent, then the others
     unsigned char seen[ngames ? ngames : 1];
     memset(seen, 0, sizeof seen);
-    // Most recently played first (the project owner): each game's newest time out of its
+    // Most recently played first (James): each game's newest time out of its
     // last_played, its suspend's and a cloud suspend's, so the game just left
     // (running or suspended) leads; ties by title. Never-played ones after.
     int si = game_index(susp_first());
@@ -4975,7 +5095,7 @@ static void draw_home(void)
                       g->format_kind == PIN_FORMAT_SYSTEM ? g->format : 0, g->format_name);
             card_close();
             if (f) keep_visible(&scr_scroll_t[SCR_HOME], ty, ty + sh + CARD_INFO_H + 24, CONTENT_TOP, HINT_Y);
-            if (f == 2) push_page(PG_STORE_GAME, g->id);
+            if (f == 2 || (f && key_info)) push_page(PG_STORE_GAME, g->id);
         }
     }
     bottom_fade(150);
@@ -5867,10 +5987,11 @@ static void go_engines_settings(void);
 // The main action(s) for a store game (featured banner + detail page).
 static void request_store_update(const struct pin_store_game *game)
 {
+    if (!has_service(PIN_DASH_INSTALL)) return;
     int origin=PIN_SHELL_ORIGIN_GONE,n=pin_shell_app_count();
     for(int i=0;i<n;i++){struct pin_app_info app;if(!pin_shell_app_get(i,&app)&&!strcmp(app.id,game->id)){origin=pin_shell_app_origin(i);break;}}
     if(origin!=PIN_SHELL_ORIGIN_SIDELOADED){
-        if(!pin_shell_store_update(game->id))toast(TO_INFO,UI_ICON_DOWNLOAD,"Updating",game->title);
+        if(!store_request(game->id, 1))toast(TO_INFO,UI_ICON_DOWNLOAD,"Updating",game->title);
         else toast(TO_WARN,UI_ICON_ALERT,"Update not started","Check the app's original store and try again");
         return;
     }
@@ -5925,15 +6046,24 @@ static void ask_dashboard(const struct pin_dashboard_info *d)
     open_dlg(DLG_DASHBOARD);
 }
 
+static int installed_dashboard(const char *id, struct pin_dashboard_info *out)
+{
+    int n = pin_shell_dashboard_count();
+    for (int i = 0; i < n; i++) {
+        struct pin_dashboard_info d;
+        if (!pin_shell_dashboard_get(i, &d) && !strcmp(d.id, id)) {
+            *out = d;
+            return 1;
+        }
+    }
+    return 0;
+}
+
 static float dashboard_actions(int id, float x, float y, const struct pin_store_game *s,
                                const struct pin_dl_status *ds, int details)
 {
     struct pin_dashboard_info d = {0};
-    int n = pin_shell_dashboard_count();
-    for (int i = 0; i < n; i++) {
-        struct pin_dashboard_info a;
-        if (!pin_shell_dashboard_get(i, &a) && !strcmp(a.id, s->id)) { d = a; break; }
-    }
+    installed_dashboard(s->id, &d);
     int busy = ds->state >= PIN_DL_QUEUED && ds->state <= PIN_DL_INSTALLING;
     int failed = ds->state == PIN_DL_FAILED;
     char label[64];
@@ -5943,7 +6073,7 @@ static float dashboard_actions(int id, float x, float y, const struct pin_store_
                          s->needs_console_update ? "Needs a console update" :
                          card_state() != PIN_CARD_READY ? "Insert a game card" : NULL;
     if (busy) snprintf(label, sizeof label, "Installing   %d%%", ds->progress/10);
-    else snprintf(label, sizeof label, "%s", reason ? reason : d.version ? "Use dashboard" :
+    else snprintf(label, sizeof label, "%s", reason ? reason : d.version ? "Make default" :
                   failed ? "Try again" : "Install dashboard");
     int icon = d.version ? UI_ICON_HOME : UI_ICON_DOWNLOAD;
     if (button(id + 1, x, y, label, icon, busy || reason ? BTN_DISABLED : BTN_PRIMARY) == 2 && !busy && !reason) {
@@ -5964,36 +6094,41 @@ static float dashboard_actions(int id, float x, float y, const struct pin_store_
 
 static float store_actions(int id0, float x, float y, const struct pin_store_game *s, int with_details)
 {
-#ifdef PIN_SHELL_NO_INSTALL
-    if (with_details) {
-        if (button(id0 + 4, x, y, "Details", UI_ICON_INFO, BTN_PRIMARY) == 2) push_page(PG_STORE_GAME, s->id);
-        x += btn_w("Details", UI_ICON_INFO, 0) + TK_SPACE_2;
-    }
-    ugfx_text(UI_FONT_META, x + TK_SPACE_3, y + 22, MUTED, "Browse only on this system");
-    return x + 360;
-#endif
     int iv = installed_version(s->id);
+    int source = host.offer ? (store_pick >= 0 ? store_pick : store_of(s)) : -1;
+    int supported = has_service(PIN_DASH_INSTALL) &&
+        (!host.offer || !host.offer(source, s->id, s->latest_version, 0));
+    if (!supported && (iv < 0 || !host.offer)) {
+        if (with_details) {
+            if (button(id0 + 4, x, y, "Details", UI_ICON_INFO, BTN_PRIMARY) == 2) push_page(PG_STORE_GAME, s->id);
+            x += btn_w("Details", UI_ICON_INFO, 0) + TK_SPACE_2;
+        }
+        ugfx_text(UI_FONT_META, x + TK_SPACE_3, y + 22, MUTED, "Browse only on this system");
+        return x + 360;
+    }
     int duo_button_id = id0 == 750 ? 719 : id0 + 9;    // keep the same focus id on the game page
     struct pin_dl_status ds;
     pin_shell_download_status(s->id, &ds);
 #ifdef PIN_SHELL_HAS_DASHBOARDS
     if (!strcmp(s->type, "shell")) return dashboard_actions(id0, x, y, s, &ds, with_details);
 #endif
-    int cs = card_state();
+    int cs = host.offer ? PIN_CARD_READY : card_state();
     struct pin_account ac;
     pin_shell_account(&ac);
     int busy = ds.state == PIN_DL_QUEUED || ds.state == PIN_DL_DOWNLOADING || ds.state == PIN_DL_INSTALLING;
     float gap = TK_SPACE_2;
-    if (ds.state == PIN_DL_FAILED && cs == PIN_CARD_READY) {
+    if (supported && ds.state == PIN_DL_FAILED && cs == PIN_CARD_READY) {
         int upd = iv >= 0;
         if (button(id0 + 7, x, y, "Try again", UI_ICON_REFRESH, BTN_PRIMARY) == 2) {
-            if(upd)request_store_update(s);
-            else if(!pin_shell_store_get(s->id))toast(TO_INFO,UI_ICON_DOWNLOAD,"Installing",s->title);
+            if(host.offer)host.offer(source,s->id,s->latest_version,1);
+            else if(upd)request_store_update(s);
+            else if(!store_request(s->id, 0))toast(TO_INFO,UI_ICON_DOWNLOAD,"Installing",s->title);
         }
         x += btn_w("Try again", UI_ICON_REFRESH, 0) + gap;
         if (upd) x = store_play(id0 + 1, duo_button_id, x, y, s->id, BTN_GLASS);
         const char *e = ds.error, *why = upd ? "The update didn\xE2\x80\x99t download." : "The download didn\xE2\x80\x99t finish.";
-        const char *how = strstr(e, "404") || strstr(e, "410") ? "The store doesn\xE2\x80\x99t have this version right now. Try again later." :
+        const char *how = !strcmp(e,"FULL") ? "Remove a game to free a cartridge slot." :
+                          strstr(e, "404") || strstr(e, "410") ? "The store doesn\xE2\x80\x99t have this version right now. Try again later." :
                           strstr(e, "HTTP 5") ? "The store had a problem. Try again in a moment." :
                           strstr(e, "space") || strstr(e, "full") ? "There isn\xE2\x80\x99t enough space on the game card." :
                           strstr(e, "HTTP") ? "The store turned it down. Try again later." :
@@ -6025,7 +6160,7 @@ static float store_actions(int id0, float x, float y, const struct pin_store_gam
     }
     if (busy) {
         // The button the player pressed stays where it was, disabled, and
-        // keeps the focus (the project owner, 12-12: the progress panel could not hold it,
+        // keeps the focus (James, 12-12: the progress panel could not hold it,
         // so it jumped away and did not come back to Play). Same id as Install,
         // Update and Play: the focus lands on Play when it is done.
         char t[48];
@@ -6040,7 +6175,14 @@ static float store_actions(int id0, float x, float y, const struct pin_store_gam
         if (prep) spinner(x + bw - 44, y + 26, 20, MUTED);
         else bar(x + 24, y + 72 - 12, bw - 48, 4, ds.progress, BAR_BRAND);
         x += bw + gap;
-    } else if (iv >= 0 && s->latest_version > iv && cs == PIN_CARD_READY) {
+    } else if (supported && host.offer && s->latest_version > iv) {
+        const char *label = iv >= 0 ? "Update" : "Install";
+        if (button(id0 + 1, x, y, label, UI_ICON_DOWNLOAD, BTN_PRIMARY) == 2 &&
+            host.offer(source, s->id, s->latest_version, 1))
+            toast(TO_WARN, UI_ICON_ALERT, "Download unavailable", "Check the Store or wait for the current download");
+        x += btn_w(label, UI_ICON_DOWNLOAD, 0) + gap;
+        if (iv >= 0) x = store_play(id0, duo_button_id, x, y, s->id, BTN_GLASS);
+    } else if (supported && iv >= 0 && s->latest_version > iv && cs == PIN_CARD_READY) {
         if (button(id0 + 1, x, y, "Update", UI_ICON_UPDATE, BTN_PRIMARY) == 2)request_store_update(s);   // (the primary slot, as Install)
         x += btn_w("Update", UI_ICON_UPDATE, 0) + gap;
         x = store_play(id0, duo_button_id, x, y, s->id, BTN_GLASS);
@@ -6057,7 +6199,7 @@ static float store_actions(int id0, float x, float y, const struct pin_store_gam
         const char *lab = ready ? (owned ? "Install" : "Get") : owned ? "In your library" : "Get";
         int ic = ready ? UI_ICON_DOWNLOAD : owned ? UI_ICON_CHECK : UI_ICON_PLUS;
         int inert = owned && !ready;
-        if (button(id0 + 1, x, y, lab, ic, inert ? BTN_GLASS : BTN_PRIMARY) == 2 && !inert && pin_shell_store_get(s->id) == 0)
+        if (button(id0 + 1, x, y, lab, ic, inert ? BTN_GLASS : BTN_PRIMARY) == 2 && !inert && store_request(s->id, 0) == 0)
             toast(TO_OK, ready ? UI_ICON_DOWNLOAD : UI_ICON_CHECK, ready ? "Installing" : "Added to your library", s->title);
         x += btn_w(lab, ic, 0) + gap;
     }
@@ -6074,7 +6216,8 @@ static void store_tile(int id, float x, float y, float w, const struct pin_store
     badge_t b[2];
     int nb = store_badge_add(s, b, store_badges(s, b), 2);
     float h = w * (covers ? 1.5f : 9.0f / 16);
-    if (card_open(id, x, y, w, s->id, s->title, covers, STORE_LINE2, s->format, s->format_name) == 2) push_page(PG_STORE_GAME, s->id);   // + the stars / age / size line
+    int f = card_open(id, x, y, w, s->id, s->title, covers, STORE_LINE2, s->format, s->format_name);
+    if (f == 2 || (f && key_info)) push_page(PG_STORE_GAME, s->id);   // + the stars / age / size line
     float my = y + h + 14;
     float lx = card_info(x, y + h, w, s->title, s->creator_name, b, nb,
                          s->format_kind == PIN_FORMAT_SYSTEM ? s->format : 0, s->format_name), ly = my + 66;
@@ -6188,6 +6331,8 @@ static int test_bridge_art;               // bridge icons drawn last frame (the 
 // apps from the store. Modal apps open over the dashboard and come back here.
 static char test_apps_drawn[64][65];      // the apps the Apps tab drew last time (ui_test_apps_tab_has)
 static int ntest_apps_drawn;
+enum { DASH_CARD_FIRST = 18400, DASH_DEFAULT_BUTTON = 18450, DASH_ONCE_BUTTON };
+
 static void draw_apps(void)
 {
     bg_hero(bg_place(), 0, 1);                            // the focused card's hero behind the page
@@ -6197,14 +6342,20 @@ static void draw_apps(void)
     static const char *order[] = { "Streaming", "Media", "Internet", "Tools", "Utilities", 0 };
     int n = 0;
     for (int k = 0; k < napps; k++) if (!is_saver(&apps[k]) && !app_hidden(apps[k].id)) n++;   // (apps on a tab of their own: there)
+    int nd = 0;
+#ifdef PIN_SHELL_HAS_DASHBOARDS
+    if (has_service(PIN_DASH_VERSIONS)) nd = pin_shell_dashboard_count();
+#endif
     char sub[64];
-    snprintf(sub, sizeof sub, n ? "%d app%s on this console" : "Streaming, media and handy tools", n, n == 1 ? "" : "s");
+    if (nd > 0) snprintf(sub, sizeof sub, "%d app%s and %d dashboard%s on this console",
+                         n, n == 1 ? "" : "s", nd, nd == 1 ? "" : "s");
+    else snprintf(sub, sizeof sub, n ? "%d app%s on this console" : "Streaming, media and handy tools", n, n == 1 ? "" : "s");
     screen_head("Apps", sub, *sc);
     int cols = grid_cols(4);
     float gx = CARD_COL_GAP, tw = ((float)W - 2 * SX - (cols - 1) * gx) / cols, th = tw * 9 / 16;
     float y = 300;
     clip_push(0, CLIP_TOP, W, H - CLIP_TOP);
-    if (!n) y = empty_state(SX, y - *sc, 900, UI_ICON_SPARKLE, MUTED, "No apps yet",
+    if (!n && nd <= 0) y = empty_state(SX, y - *sc, 900, UI_ICON_SPARKLE, MUTED, "No apps yet",
                             "Apps are programs that aren\xE2\x80\x99t games: streaming, media and small tools.") + *sc + 40;
     for (int g = 0; g <= 5; g++) {                  // 5: categories outside the list
         int any = 0, v = 0;
@@ -6223,7 +6374,8 @@ static void draw_apps(void)
                 card_info(lx, ly - *sc + th, tw, a->title, a->category[0] ? a->category : a->creator_name, 0, 0, 0, 0);
                 card_close();
                 if (f) keep_visible(st, ly, ly + th + CARD_INFO_H, CONTENT_TOP, HINT_Y);
-                if (f == 2) launch_app(a->id, a->title);
+                if (f && key_info) push_page(PG_ITEM, a->id);
+                else if (f == 2) launch_app(a->id, a->title);
                 if (ntest_apps_drawn < 64) snprintf(test_apps_drawn[ntest_apps_drawn++], 65, "%s", a->id);
                 v++;
             }
@@ -6231,6 +6383,31 @@ static void draw_apps(void)
         }
         if (any) y += ((v + cols - 1) / cols) * (th + CARD_ROW_GAP) + 16;
     }
+#ifdef PIN_SHELL_HAS_DASHBOARDS
+    int shown = 0;
+    for (int i = 0; i < nd; i++) {
+        struct pin_dashboard_info d;
+        if (pin_shell_dashboard_get(i, &d)) continue;
+        if (!shown) {
+            shelf_head(SX, y - *sc, "Installed dashboards", 0);
+            y += 40 + TK_SPACE_3;
+        }
+        float lx = SX + (shown % cols) * (tw + gx), ly = y + (shown / cols) * (th + CARD_ROW_GAP);
+        snprintf(sub, sizeof sub, "%s  \xC2\xB7  v%d", d.running ? "Current dashboard" : "Installed", d.version);
+        int f = card_open(DASH_CARD_FIRST + i, lx, ly - *sc, tw, d.id, d.title, 0, 0, 0, 0);
+        if (art_visible(lx, ly - *sc, tw, th) && !any_art(d.id, PIN_ART_CARD)) {
+            float size = th * 0.36f;
+            ugfx_icon(UI_ICON_HOME, lx + (tw - size) / 2, ly - *sc + (th - size) / 2,
+                      size, d.running ? TK_RASPBERRY_LIGHT : INK);
+        }
+        card_info(lx, ly - *sc + th, tw, d.title, sub, 0, 0, 0, 0);
+        card_close();
+        if (f) keep_visible(st, ly, ly + th + CARD_INFO_H, CONTENT_TOP, HINT_Y);
+        if (f == 2 || (f && key_info)) push_page(PG_DASHBOARD, d.id);
+        shown++;
+    }
+    if (shown) y += ((shown + cols - 1) / cols) * (th + CARD_ROW_GAP) + 16;
+#endif
     // ---- from the store
     int ns = 0;
     float y2 = y;
@@ -6247,7 +6424,7 @@ static void draw_apps(void)
             card_info(lx, y2 - *sc + th, tw, sres[i].title, sres[i].creator_name, b, nb, 0, 0);
             card_close();
             if (f) keep_visible(st, y2, y2 + th + CARD_INFO_H, CONTENT_TOP, HINT_Y);
-            if (f == 2) push_page(PG_STORE_GAME, sres[i].id);
+            if (f == 2 || (f && key_info)) push_page(PG_STORE_GAME, sres[i].id);
             ns++;
         }
     if (ns) y2 += th + CARD_INFO_H + 32;
@@ -6301,7 +6478,8 @@ static void draw_apptab(int k)
             ugfx_text(UI_FONT_META_BOLD, x + 20, vc(UI_FONT_META_BOLD, y - *sc, 52), on ? TK_VOID : cf ? INK : MUTED, a->title);
             fx_end();
             if (cf) keep_visible(st, y, y + 52, CONTENT_TOP, HINT_Y);
-            if (cf == 2) atab_open(a);
+            if (cf && key_info) push_page(PG_ITEM, a->id);
+            else if (cf == 2) atab_open(a);
             x += w + 12;
         }
         y += 52 + TK_SPACE_4;
@@ -6325,10 +6503,11 @@ static void draw_apptab(int k)
     ty += ugfx_text_wrap(UI_FONT_BODY, rx, ty - *sc, MUTED, a->description, rw, 6) * ugfx_line(UI_FONT_BODY) + TK_SPACE_4;
     int b = button(ATAB_OPEN, rx, ty - *sc, "Open", UI_ICON_PLAY, BTN_PRIMARY);
     if (b) keep_visible(st, ty, ty + 72, CONTENT_TOP, HINT_Y);
-    if (b == 2) atab_open(a);
+    if (b && key_info) push_page(PG_ITEM, a->id);
+    else if (b == 2) atab_open(a);
     int d = button(ATAB_INFO, rx + btn_w("Open", UI_ICON_PLAY, 0) + TK_SPACE_3, ty - *sc, "Details", UI_ICON_INFO, BTN_GLASS);
     if (d) keep_visible(st, ty, ty + 72, CONTENT_TOP, HINT_Y);
-    if (d == 2) push_page(PG_ITEM, a->id);
+    if (d == 2 || (d && key_info)) push_page(PG_ITEM, a->id);
     clip_pop();
     bottom_fade(150);
 }
@@ -6368,6 +6547,13 @@ static void draw_store(void)
 {
     bg_hero(bg_place(), 0, 1);                            // the focused card's hero behind the page
     float *sc = &scr_scroll[SCR_STORE], *st = &scr_scroll_t[SCR_STORE];
+    if (has_service(PIN_DASH_BROWSE)) pin_shell_store_open_bridges();   // bridge stores wake here, not at boot (their scripts stall Home)
+    if (!has_service(PIN_DASH_BROWSE)) {
+        screen_head("Store", 0, 0);
+        empty_state(SX, 250, fminf(900,W-2*SX), UI_ICON_CLOUD_OFF, MUTED,
+                    "Store unavailable", host.delivery ? host.delivery : "Play installed games from Home.");
+        return;
+    }
     int ss = pin_shell_store_state();
     if (ss != PIN_STORE_READY) {
         screen_head("Store", 0, 0);
@@ -6636,7 +6822,7 @@ static void draw_library(void)
             card_close();
         }
         if (f) keep_visible(st, ly, ly + th + 80, CONTENT_TOP, HINT_Y);
-        if (f == 2) push_page(PG_STORE_GAME, libg[i].id);
+        if (f == 2 || (f && key_info)) push_page(PG_STORE_GAME, libg[i].id);
     }
     clip_pop();
     bottom_fade(170);
@@ -6865,7 +7051,7 @@ static void sto_build(void)
     sto_napps = sto_nrows;
     if (sto_napps > 1) qsort(sto_rows, (size_t)sto_napps, sizeof *sto_rows, sto_cmp);
     if (cs == PIN_CARD_FOREIGN) sto_add(SR_SETUP, 0);
-    if (cs == PIN_CARD_READY && sinfo.inbox_count > 0) sto_add(SR_INBOX, 0);
+    if (has_service(PIN_DASH_INBOX) && cs == PIN_CARD_READY && sinfo.inbox_count > 0) sto_add(SR_INBOX, 0);
     sto_add(SR_MOVE_SYS, 0);
     if (cs != PIN_CARD_NONE && cs != PIN_CARD_BUSY) sto_add(SR_FORMAT, 0);
     for (int d = 0; d < sto_ndev; d++) if (sto_dv[d].kind != 0) sto_add(SR_DEV, d);
@@ -7011,7 +7197,7 @@ static void storage_list(float px, float y, float pw)
         case SR_APP: open_app_dlg(row->a); sto_dlg_details = 1; break;
         case SR_SETUP: open_dlg(DLG_FOREIGN); break;
         case SR_INBOX:
-            if (pin_shell_install_inbox() == 0) {
+            if (has_service(PIN_DASH_INBOX) && pin_shell_install_inbox() == 0) {
                 my_job = 3;
                 snprintf(dlg_title, sizeof dlg_title, "Installing games");
                 open_dlg(DLG_PROGRESS);
@@ -7141,15 +7327,28 @@ static void bg_thumb_step(void)
     pin_shell_work_submit2(&bgt.w, PIN_SHELL_WORK_VISIBLE | PIN_SHELL_WORK_F_IO);
 }
 #endif
+int ui_scale_percent(void) { return ui_scale; }
+void ui_panel_look(int *light, uint32_t *accent, int *blur, int *dim)
+{
+    *light = th_light;
+    *accent = accents[th_accent].core & 0xffffff;
+    *blur = look_glass == UGLASS_BLUR ? look_blur : 0;
+    *dim = look_dim;
+}
+void ui_scale_set(int percent)
+{
+    if (percent < 100 || percent > 200 || percent % 25 || percent == ui_scale) return;
+    ui_scale = percent;
+    if ((ui_scale_save && ui_scale_save(ui_scale) < 0) ||
+        (!ui_scale_save && ui_store_write && theme_save() < 0))
+        toast(TO_WARN, UI_ICON_ALERT, "UI scale", "Could not save this setting");
+}
 static void theme_section(float px, float y, float pw, float rg)
 {
     static const char *const sizes[] = { "100%", "125%", "150%", "175%", "200%" };
     int scale_index = (ui_scale - 100) / 25;
     if (choice_row_ex(1599, px, y, pw, 80, "UI scale", 0, sizes, 5, &scale_index, 1)) {
-        ui_scale = 100 + 25 * scale_index;
-        if ((ui_scale_save && ui_scale_save(ui_scale) < 0) ||
-            (!ui_scale_save && ui_store_write && theme_save() < 0))
-            toast(TO_WARN, UI_ICON_ALERT, "UI scale", "Could not save this setting");
+        ui_scale_set(100 + 25 * scale_index);
     }
     y += 80 + rg;
     if (phone_active && dlg != DLG_PHONE) phone_cancel();     // the dialog was closed (Esc): end the session
@@ -7206,6 +7405,12 @@ static void theme_section(float px, float y, float pw, float rg)
         slider_unit = "%";
         if (slider_row(1540, px, y, pw, 88, "Dim the shader", &shader_dim, 0, 80, 10)) theme_save();
         slider_unit = "";
+        y += 88 + rg;
+        static const char *fpsv[] = { "60 fps", "30 fps" };
+        int fi = shader_fps == 30;
+        if (choice_row_ex(1542, px, y, pw, 88, "Shader frame rate",
+                          fi ? "Every other frame, with twice the time: a sharper picture" : "Every frame: the smoothest motion",
+                          fpsv, 2, &fi, 1)) { shader_fps = fi ? 30 : 60; theme_save(); }
         y += 88 + rg;
     } else if (bg_kind == BG_PICTURE) {
         if (nbg_thumb < 0) bg_list_refresh();
@@ -7379,7 +7584,8 @@ static void rotation_read(struct rotation *r, const char *key, const char *legac
 }
 static void saver_load(void)
 {
-    int n = ui_store_read ? pf_store_read("screensaver.json", saver_json, sizeof saver_json - 1) : -1;
+    int n = ui_saver_cfg_read ? ui_saver_cfg_read(saver_json, (int)sizeof saver_json)
+          : ui_store_read ? pf_store_read("screensaver.json", saver_json, sizeof saver_json - 1) : -1;
     saver_json[n > 0 && n < (int)sizeof saver_json ? n : 0] = 0;
     int m = pref_int(saver_json, "timeout_min", 5);
     for (int i = 0; i < 7; i++) if (saver_mins[i] == m) saver_mi = i;
@@ -7406,7 +7612,8 @@ static int saver_save(void)
         saver_json[n++] = ']';
     }
     saver_json[n++] = '}'; saver_json[n++] = '\n'; saver_json[n] = 0;
-    if (ui_store_write && ui_store_write("screensaver.json", saver_json, n) >= 0) return 1;
+    if (ui_saver_cfg_write ? ui_saver_cfg_write(saver_json, n) >= 0
+                           : ui_store_write && ui_store_write("screensaver.json", saver_json, n) >= 0) return 1;
     saver_load();
     toast(TO_WARN, UI_ICON_ALERT, "Could not save rotations", "Check the system drive.");
     return 0;
@@ -7518,7 +7725,7 @@ static void saver_section(float px, float y, float pw, float rg)
     if (!ns) ugfx_text_wrap(UI_FONT_META, px, y, MUTED, "Find shaders in the Store under Apps.", pw, 2);
 }
 
-#include "ui_perf.inc"             // Settings > Performance (overclock limits, clock governor)
+#include "ui_platform.inc"         // Settings > <the platform>: the host's own settings (PPS1)
 
 // Settings > Network: one network UI, the mini-dash's (the OS owns Wi-Fi:
 // networks, passwords, country). Here only what the link is, read-only, on a
@@ -7538,7 +7745,7 @@ static void wifi_bars(float x, float y, float s, int rssi, ucol on)
 }
 // Full-screen network picker for pad-only hosts. The host supplies the
 // radio and key grid. The dashboard owns colours, type and logical pixels.
-void ui_wifi_begin(const char *title, const char *status)
+static void panel_begin(const char *title, const char *status, int keyboard)
 {
     layout_size();
     ugfx_clear_color(TK_VOID);
@@ -7546,10 +7753,15 @@ void ui_wifi_begin(const char *title, const char *status)
     draw_background();
     ugfx_rect(0, 0, W, H, ucol_a(TK_VOID, 0.74f));
     float x = SX + 4;
-    wifi_bars(x, 32, 40, -45, TK_RASPBERRY_LIGHT);
+    if (keyboard) ugfx_icon(UI_ICON_KEYBOARD, x, 32, 40, TK_RASPBERRY_LIGHT);
+    else wifi_bars(x, 32, 40, -45, TK_RASPBERRY_LIGHT);
     ugfx_text_fit(UI_FONT_TITLE_2, x + 60, vc(UI_FONT_TITLE_2, 16, 72), INK, title, W - 2*x - 360);
     text_r(UI_FONT_META_BOLD, W-x, vc(UI_FONT_META_BOLD, 16, 72), MUTED, status);
 }
+int (*ui_osk_frame)(long ms, unsigned held);
+void ui_wifi_begin(const char *title, const char *status) { panel_begin(title, status, 0); }
+void ui_keyboard_begin(const char *title, const char *status) { panel_begin(title, status, 1); }
+void ui_keyboard_end(void) { ui_wifi_end(UI_WIFI_KEYS); }
 void ui_wifi_list(const ui_wifi_entry *rows, int count, int selected, const char *note)
 {
     float x = SX + 6, width = W - 2*x;
@@ -7572,14 +7784,14 @@ void ui_wifi_list(const ui_wifi_entry *rows, int count, int selected, const char
         text_r(UI_FONT_META_BOLD, x+width-26, vc(UI_FONT_META_BOLD,y,h), active ? fg : MUTED, rows[i].detail);
     }
 }
-void ui_wifi_password(const char *preview, const char *note)
+void ui_keyboard_preview(const char *preview, const char *note)
 {
     float x = SX+4, w = W-2*x;
     ugfx_surface(x, 92, w, 58, TK_RADIUS_MD, USURF_PANEL, TK_CARBON);
     ugfx_text_fit(UI_FONT_BODY_BOLD, x+22, vc(UI_FONT_BODY_BOLD,92,58), INK, preview, w-320);
     text_r(UI_FONT_META_BOLD, x+w-22, vc(UI_FONT_META_BOLD,92,58), TK_RASPBERRY_LIGHT, note);
 }
-void ui_wifi_key(int row, int unit, int span, const char *label, int focused)
+void ui_keyboard_key(int row, int unit, int span, const char *label, int focused)
 {
     float col = (W-2*SX)/24, rh = fminf(88, (HINT_Y-162)/5);
     float x = SX+unit*col+4, y = 162+row*rh+4, w = span*col-8, h = rh-8;
@@ -7632,7 +7844,7 @@ static float net_panel(float x, float y, float w)
     }
     ucol ic = on ? TK_SUCCESS : nt.state == PIN_NET_CONNECTING ? TK_WARNING : MUTED;
     float h = 32 + 48 + 4 + 32 + 4 + 28 + 32;
-    int f = focusable(NET_PANEL_ID, x, y, w, h, TK_RADIUS_LG, 1);
+    int f = ui_open_net_settings ? focusable(NET_PANEL_ID, x, y, w, h, TK_RADIUS_LG, 1) : 0;
     ugfx_surface(x, y, w, h, TK_RADIUS_LG, USURF_PANEL, TK_CARBON);
     float bx = x + 32, by = y + (h - 96) / 2;
     if (wifi && on) {
@@ -7640,25 +7852,27 @@ static float net_panel(float x, float y, float w)
         wifi_bars(bx + 24, by + 24, 48, ln.rssi_dbm, ic);
     } else icon_box(bx, by, 96, TK_RADIUS_LG, ucol_a(ic, 0.16f), on ? UI_ICON_WIRED : UI_ICON_OFFLINE, 48, ic);
     // the way in: "Network settings" and a chevron, right
-    const char *go = wifi && w < 800 ? "Wi-Fi" : "Network settings";
-    float rx = x + w - 32, gw = ugfx_text_w(UI_FONT_BODY, go);
-    ugfx_icon(UI_ICON_CHEVRON, rx - 24, y + (h - 24) / 2, 24, f ? TK_RASPBERRY_LIGHT : MUTED);
-    ugfx_text(UI_FONT_BODY, rx - 24 - 12 - gw, vc(UI_FONT_BODY, y, h), f ? INK : MUTED, go);
-    float tx = bx + 96 + 32, tw = rx - 24 - 12 - gw - 32 - tx;
+    float tx = bx + 96 + 32, tw = x + w - 32 - tx;
+    if (ui_open_net_settings) {
+        const char *go = wifi && w < 800 ? "Wi-Fi" : "Network settings";
+        float rx = x + w - 32, gw = ugfx_text_w(UI_FONT_BODY, go);
+        ugfx_icon(UI_ICON_CHEVRON, rx - 24, y + (h - 24) / 2, 24, f ? TK_RASPBERRY_LIGHT : MUTED);
+        ugfx_text(UI_FONT_BODY, rx - 24 - 12 - gw, vc(UI_FONT_BODY, y, h), f ? INK : MUTED, go);
+        tw -= 24 + 12 + gw + 32;
+    }
     ugfx_text_fit(UI_FONT_TITLE_2, tx, y + 32, INK, title, tw);
     ugfx_text_fit(UI_FONT_BODY, tx, y + 32 + 48 + 4, MUTED, sub, tw);
     if (meta[0]) ugfx_text_fit(UI_FONT_META, tx, y + 32 + 48 + 4 + 32 + 4, MUTED, meta, tw);
-    fx_end();
-    if (f == 2) {
-        if (!ui_open_net_settings) toast(TO_INFO, UI_ICON_GEAR, "Network settings", "Press Home, then Wi-Fi on the Status tab");
-        else if (ui_open_net_settings() < 0) toast(TO_WARN, UI_ICON_ALERT, "Couldn\xE2\x80\x99t open network settings", "Press Home, then Wi-Fi on the Status tab");
-    }
+    if (ui_open_net_settings) fx_end();
+    if (f == 2 && ui_open_net_settings && ui_open_net_settings() < 0)
+        toast(TO_WARN, UI_ICON_ALERT, "Could not open network settings", "Please try again.");
     return y + h;
 }
 
 static void draw_settings(void)
 {
-    static const char *secs[SET_N] = { "Storage", "Account", "Stores", "Network", "Engines", "System", "Theme", "Shaders", "Performance" };
+    static const char *secs[SET_N] = { "Storage", "Account", "Stores", "Network", "Engines", "System", "Theme", "Shaders", "Platform" };
+    secs[SET_PERF] = ui_pset_title();     // the host names its own section ("Raspberry Pi 400")
     static const int ord[SET_N] = { SET_CARD, SET_ACCOUNT, SET_THEME, SET_SAVER, SET_STORES, SET_NETWORK, SET_ENGINES, SET_SYSTEM, SET_PERF };
     float nx = SX, ny = H < 760 ? 136 : 160;
     float nav_w = W < 1400 ? 244 : 380;
@@ -7693,12 +7907,12 @@ static void draw_settings(void)
     if (set_section != SET_THEME && set_section != SET_SAVER && set_section != SET_SYSTEM && set_section != SET_PERF) *sst = 0;   // the long ones scroll (Storage's list scrolls itself)
     if (set_section == SET_THEME || set_section == SET_SAVER || set_section == SET_PERF) {
         y -= *ss;
-        // Performance: rows of live text; clipped between the top bar and the hints
+        // the platform's section: rows of live text; clipped between the top bar and the hints
         // so a value never reads beside the tab pill or through the key hints
         if (set_section == SET_PERF || H < 800) clip_push(0, (int)CONTENT_TOP, W, (int)HINT_Y - (int)CONTENT_TOP);
         else clip_push(0, CLIP_TOP, W, H - CLIP_TOP);
         if (set_section == SET_THEME) theme_section(px, y, pw, rg);
-        else if (set_section == SET_PERF) perf_section(px, y, pw, rg);
+        else if (set_section == SET_PERF) platform_section(px, y, pw, rg);
         else saver_section(px, y, pw, rg);
         const item_t *fi = find_item(it, nit, focus);
         if (dlg == DLG_NONE && fi && fi->x >= px - 20) keep_visible(sst, fi->y + *ss, fi->y + fi->h + *ss, CONTENT_TOP, HINT_Y);
@@ -7739,6 +7953,8 @@ static void draw_settings(void)
             y = summary(px, y, pw, icon, ic, cs == PIN_CARD_NONE ? "No game card" : cs == PIN_CARD_ERROR ? "Game card problem" : card_name(), b) + rg;
         }
         storage_list(px, y, pw);
+    } else if (set_section == SET_ACCOUNT && !has_service(PIN_DASH_ACCOUNT)) {
+        y = summary(px, y, pw, UI_ICON_USER, MUTED, "Local play", "This dashboard uses a local game library.") + rg;
     } else if (set_section == SET_ACCOUNT) {
         struct pin_account ac;
         pin_shell_account(&ac);
@@ -7764,14 +7980,15 @@ static void draw_settings(void)
             }
             y += 88 + rg;
         }
+    } else if (set_section == SET_STORES && !has_service(PIN_DASH_BROWSE)) {
+        y = summary(px, y, pw, UI_ICON_GLOBE, TK_RASPBERRY_LIGHT, "Store unavailable",
+                    host.delivery ? host.delivery : "Use installed games from Home.") + rg;
     } else if (set_section == SET_STORES) {
         snprintf(b, sizeof b, "%d of %d on \xC2\xB7 the Store shows games from every store that\xE2\x80\x99s on", nstores_on, nstores);
         y = summary(px, y, pw, UI_ICON_GLOBE, TK_RASPBERRY_LIGHT, "Stores", b) + rg;
         // one list: every store and bridge, the bridges the store offers, then "Add a store"
         test_bridge_art = 0;
-#ifndef PIN_SHELL_NO_INSTALL
-        if (store_ready()) stores_offer_scan(); else nstores_offer = 0;
-#endif
+        if (has_service(PIN_DASH_INSTALL) && store_ready()) stores_offer_scan(); else nstores_offer = 0;
         static uint32_t sig;
         uint32_t s2 = (uint32_t)nstores * 31u + (uint32_t)nstores_on + (uint32_t)nstores_offer * 977u;
         int rows = nstores + nstores_offer + 1;
@@ -7787,12 +8004,16 @@ static void draw_settings(void)
             probing = adding = 0;
             open_dlg(DLG_ADD_STORE);
         }
+    } else if (set_section == SET_NETWORK && !has_service(PIN_DASH_NETWORK)) {
+        y = summary(px, y, pw, UI_ICON_OFFLINE, MUTED, "Offline", "No network service is available.") + rg;
     } else if (set_section == SET_NETWORK) {
         y = net_panel(px, y, pw) + rg;
         struct pin_shell_net_info nt;
         pin_shell_net(&nt);
-        row(0, px, y, pw, 72, -1, 0, "Store server", INK, 0, nt.server[0] ? nt.server : "Not set"); y += 72 + rg;
-        row(0, px, y, pw, 72, -1, 0, "Store", INK, 0, nt.server_ok ? "Reachable" : "Not reachable");
+        if (has_service(PIN_DASH_BROWSE)) {
+            row(0, px, y, pw, 72, -1, 0, "Store server", INK, 0, nt.server[0] ? nt.server : "Not set"); y += 72 + rg;
+            row(0, px, y, pw, 72, -1, 0, "Store", INK, 0, nt.server_ok ? "Reachable" : "Not reachable");
+        }
     } else if (set_section == SET_ENGINES) {
         snprintf(b, sizeof b, nfmts ? "%d format%s \xC2\xB7 engines run games made for other systems" :
                               "Engines run games made for other systems, like NES", nfmts, nfmts == 1 ? "" : "s");
@@ -7829,7 +8050,7 @@ static void draw_settings(void)
         }
     } else {
         y -= *ss;
-        clip_push(0, CLIP_TOP, W, H - CLIP_TOP);
+        clip_push(0, CLIP_TOP, W, (int)HINT_Y - CLIP_TOP);
         float h = 32 + 96 + 32;
         ugfx_surface(px, y, pw, h, TK_RADIUS_LG, USURF_PANEL, TK_CARBON);
         ugfx_logo(UI_LOGO_ICON_96, px + 32, y + 32, 1);
@@ -7842,14 +8063,14 @@ static void draw_settings(void)
         }
         devb_load();
         if (devb.os_name[0])                                   // the kernel's semver name ("7.0.0", "7.0.0-dev.20261212+948f949")
-            snprintf(b, sizeof b, "Your games. Now. \xC2\xB7 Raspberry Pi 400 \xC2\xB7 OS %s%s", devb.os_name,
+            snprintf(b, sizeof b, "Your games. Now. \xC2\xB7 OS %s%s", devb.os_name,
                      devb.os_dev && devb.keep ? " \xC2\xB7 updates held" : "");
         else
-            snprintf(b, sizeof b, "Your games. Now. \xC2\xB7 Raspberry Pi 400 \xC2\xB7 built %s%s", built,
+            snprintf(b, sizeof b, "Your games. Now. \xC2\xB7 built %s%s", built,
                      !devb.os_dev ? "" : devb.keep ? " \xC2\xB7 dev build, updates held" : " \xC2\xB7 dev build");
         ugfx_text_fit(UI_FONT_BODY, tx, y + 32 + 58, MUTED, b, pw - (tx - px) - 32);
         y += h + rg;
-        if (ui_cloud && ui_cloud->name && ui_cloud->set_name) {
+        if (has_service(PIN_DASH_ACCOUNT) && ui_cloud && ui_cloud->name && ui_cloud->set_name) {
             if (!(text_active && txt_buf == cname_buf) && was_id != 1464) {   // (not while typing, nor before text_row sees the end)
                 const char *nm = ui_cloud->name();
                 snprintf(cname_buf, sizeof cname_buf, "%s", nm && nm[0] ? nm : "Pinstant console");
@@ -7879,7 +8100,7 @@ static void draw_settings(void)
             snprintf(b, sizeof b, latest ? "Always the latest" : pin_[0] ? "Pinned to %s" : "Chosen by hand", pin_);
             if (devb.shell_dev) { size_t l = strlen(b); snprintf(b + l, sizeof b - l, devb.keep ? " \xC2\xB7 updates held" : ""); }
 #ifdef PIN_SHELL_HAS_DASHBOARDS
-            int nd = pin_shell_dashboard_count();
+            int nd = has_service(PIN_DASH_VERSIONS) ? pin_shell_dashboard_count() : 0;
             for (int i = 0; i < nd; i++) {
                 struct pin_dashboard_info d;
                 if (pin_shell_dashboard_get(i, &d) || d.running) continue;
@@ -7890,20 +8111,29 @@ static void draw_settings(void)
                 y += 88 + rg;
             }
 #endif
-            if (row(1460, px, y, pw, 88, UI_ICON_REFRESH, INK, "Dashboard version", INK, b, cur[0] ? cur : 0) == 2) open_dlg(DLG_VERSIONS);
-            y += 88 + rg;
-            struct pin_remote_info ri;
-            pin_shell_remote(&ri);
-            snprintf(b, sizeof b, ri.enabled ? "On \xC2\xB7 %d PC%s paired \xC2\xB7 the store shows dev builds" :
-                                               "Off \xC2\xB7 for developing on this console: paired PCs, dev builds", ri.n_paired, ri.n_paired == 1 ? "" : "s");
-            if (row(1461, px, y, pw, 88, UI_ICON_CODE, ri.enabled ? TK_WARNING : INK, "Developer mode", INK, b, ri.enabled ? "On" : "Off") == 2) open_dlg(DLG_REMOTE);
-            y += 88 + rg;
-            int enabled = auto_games_on;
-            if (toggle_row(1465, px, y, pw, 88, "Auto update games",
-                    auto_games_save_error ? "Could not save this setting. Try again." :
-                    "Updates when the dashboard is idle. Pauses when you play.", &enabled))
-                (void)auto_games_set(enabled);
-            y += 88 + rg;
+            if (has_service(PIN_DASH_VERSIONS)) {
+                if (row(1460, px, y, pw, 88, UI_ICON_REFRESH, INK, "Dashboard version", INK, b, cur[0] ? cur : 0) == 2) open_dlg(DLG_VERSIONS);
+                y += 88 + rg;
+            } else if (host.delivery) {
+                row(0, px, y, pw, 88, UI_ICON_REFRESH, INK, "Updates", INK, host.delivery, NULL);
+                y += 88 + rg;
+            }
+            if (has_service(PIN_DASH_PAIRING)) {
+                struct pin_remote_info ri;
+                pin_shell_remote(&ri);
+                snprintf(b, sizeof b, ri.enabled ? "On \xC2\xB7 %d PC%s paired \xC2\xB7 the store shows dev builds" :
+                                                   "Off \xC2\xB7 for developing on this console: paired PCs, dev builds", ri.n_paired, ri.n_paired == 1 ? "" : "s");
+                if (row(1461, px, y, pw, 88, UI_ICON_CODE, ri.enabled ? TK_WARNING : INK, "Developer mode", INK, b, ri.enabled ? "On" : "Off") == 2) open_dlg(DLG_REMOTE);
+                y += 88 + rg;
+            }
+            if (has_service(PIN_DASH_AUTO_UPDATE)) {
+                int enabled = auto_games_on;
+                if (toggle_row(1465, px, y, pw, 88, "Auto update games",
+                        auto_games_save_error ? "Could not save this setting. Try again." :
+                        "Updates when the dashboard is idle. Pauses when you play.", &enabled))
+                    (void)auto_games_set(enabled);
+                y += 88 + rg;
+            }
             if (ui_stay_set) {                     // a kernel that can (OS 7): the shell set this hook
                 int on = keep_live;
                 if (toggle_row(1468, px, y, pw, 88, "Keep games running in the background",
@@ -7914,14 +8144,16 @@ static void draw_settings(void)
                 }
                 y += 88 + rg;
             }
-            if (toggle_row(1462, px, y, pw, 88, "Sounds", "Quiet clicks when you move, select and go back", &snd_on)) {
-                prefs_save();
-                snd(PIN_SHELL_SOUND_SELECT);
-            }
-            y += 88 + rg;
-            if (snd_on) {
-                if (slider_row(1463, px, y, pw, 88, "Sound volume", &snd_vol, 10, 100, 10)) prefs_save();   // (the move sound plays at the new level)
+            if (has_service(PIN_DASH_UI_SOUND)) {
+                if (toggle_row(1462, px, y, pw, 88, "Sounds", "Quiet clicks when you move, select and go back", &snd_on)) {
+                    prefs_save();
+                    snd(PIN_SHELL_SOUND_SELECT);
+                }
                 y += 88 + rg;
+                if (snd_on) {
+                    if (slider_row(1463, px, y, pw, 88, "Sound volume", &snd_vol, 10, 100, 10)) prefs_save();   // (the move sound plays at the new level)
+                    y += 88 + rg;
+                }
             }
             y += 10;
         }
@@ -8365,6 +8597,38 @@ static float detail_top(const char *id, const char *title, const char *meta)
     y += 28 + 18 + 10;
     return fminf(y, 540 - 72 - 32);
 }
+
+#ifdef PIN_SHELL_HAS_DASHBOARDS
+static void draw_dashboard_page(page_t *p)
+{
+    struct pin_dashboard_info d;
+    if (!installed_dashboard(p->id, &d)) { pop_page(); return; }
+    char meta[96];
+    snprintf(meta, sizeof meta, "%s  \xC2\xB7  Version %d",
+             d.running ? "Current dashboard" : "Installed dashboard", d.version);
+    float by = detail_top(d.id, d.title, meta);
+    if (d.running) {
+        if (button(DASH_DEFAULT_BUTTON, SX, by, "Back to Apps", UI_ICON_HOME, BTN_GLASS) == 2) pop_page();
+    } else {
+        float bx = SX;
+        int once = 0;
+#ifdef PIN_SHELL_HAS_OPEN_ONCE
+        once = pin_shell_dashboard_can_open_once();
+        if (once) {
+            if (button(DASH_ONCE_BUTTON, bx, by, "Open once", UI_ICON_PLAY, BTN_PRIMARY) == 2 &&
+                pin_shell_dashboard_open_once(d.id) < 0)
+                toast(TO_WARN, UI_ICON_ALERT, "Could not open dashboard", "Check the installation and wait for downloads to finish");
+            bx += btn_w("Open once", UI_ICON_PLAY, 0) + TK_SPACE_2;
+        }
+#endif
+        if (button(DASH_DEFAULT_BUTTON, bx, by, "Make default", UI_ICON_HOME,
+                   once ? BTN_GLASS : BTN_PRIMARY) == 2) ask_dashboard(&d);
+        ugfx_text_fit(UI_FONT_BODY, SX, by + 104, MUTED, once ?
+                      "Open once keeps your usual dashboard for the next startup." :
+                      "Open this dashboard now and every time you start the console.", W - 2 * SX);
+    }
+}
+#endif
 
 static void draw_game_page(page_t *p)
 {
@@ -9129,10 +9393,10 @@ static void draw_dialog(void)
 #ifdef PIN_SHELL_HAS_DASHBOARDS
     case DLG_DASHBOARD:
         icon = UI_ICON_HOME; ic = TK_RASPBERRY_LIGHT;
-        snprintf(t1, sizeof t1, "Use %s?", chosen_dash.title);
+        snprintf(t1, sizeof t1, "Make %s your default?", chosen_dash.title);
         title = t1;
-        body = "This will restart the dashboard. Switch back in Settings > System.";
-        btn[0] = "Cancel"; btn[1] = "Switch dashboard"; style[1] = BTN_PRIMARY;
+        body = "This dashboard will open now and at startup. You can switch back in Settings > System.";
+        btn[0] = "Cancel"; btn[1] = "Make default"; style[1] = BTN_PRIMARY;
         break;
 #endif
     case DLG_STORE_REMOVE:
@@ -9177,6 +9441,12 @@ static void draw_dialog(void)
                           "The store also shows dev builds that haven\xE2\x80\x99t been reviewed. Turn it on only on a console you develop on."
                         : "PCs can\xE2\x80\x99t connect and dev builds disappear from the store. Installed dev builds stay and keep working.";
         btn[0] = "Cancel"; btn[1] = dev_want ? "Turn on" : "Turn off"; split = 1;
+        break;
+    case DLG_PSET:
+        icon = UI_ICON_ALERT; ic = TK_WARNING;
+        title = pps_ask.label;
+        body = pps_ask.warning;
+        btn[0] = "Cancel"; btn[1] = "Change it"; split = 1;
         break;
     case DLG_SIGNOUT:
         icon = UI_ICON_USER;
@@ -9465,6 +9735,10 @@ static void draw_dialog(void)
             }
         }
         open_dlg(DLG_REMOTE);                                     // back to the page under it
+        break;
+    case DLG_PSET:
+        close_dlg();
+        if (clicked == 1) pps_confirmed();
         break;
     case DLG_SIGNOUT:
         if (clicked == 1) { pin_shell_sign_out(); toast(TO_INFO, UI_ICON_USER, "Signed out", "Your games still work offline"); }
@@ -10173,7 +10447,6 @@ static void draw_toasts(void)
 }
 
 // ------------------------------------------------------------------ perf line
-static float perf_cpu_ms, perf_frame_ms;
 static void draw_perf(const ui_input_t *in)
 {
     char b[256];
@@ -10462,7 +10735,7 @@ static void handle_input_(const ui_input_t *in, unsigned *pressed_out)
         if (dir) { int n = nav_pick(dir, 2); if (n) focus = n; }
         if (pressed & UIK_OK) act = focus;
         if (pressed & UIK_BACK) {
-            if (dlg == DLG_FORMAT1 || dlg == DLG_FORMAT2 || dlg == DLG_SIGNOUT || dlg == DLG_MIGRATE_PLAN || dlg == DLG_MIGRATE_CONFIRM || dlg == DLG_MIGRATE_STOP || dlg == DLG_ADOPT_UPDATE) act = focus = ID_BTN(0);   // = Cancel
+            if (dlg == DLG_FORMAT1 || dlg == DLG_FORMAT2 || dlg == DLG_SIGNOUT || dlg == DLG_PSET || dlg == DLG_MIGRATE_PLAN || dlg == DLG_MIGRATE_CONFIRM || dlg == DLG_MIGRATE_STOP || dlg == DLG_ADOPT_UPDATE) act = focus = ID_BTN(0);   // = Cancel
             else if (dlg != DLG_PROGRESS && !(dlg == DLG_MIGRATE_RUN && migration.state != PIN_MIGRATION_DONE && migration.state != PIN_MIGRATION_ERROR)) close_dlg();
         }
         return;
@@ -10570,13 +10843,17 @@ static void frame_hints(void)
         int gi = tile_game(fi, pg);
         int game_tile = gi >= 0;
         int on_atab = fi && !pg && atab_of_screen(screen) >= 0 && atab_item(fi->id);   // an app tab's app: Open
-        if (!(fi && fi->id == inert_focus)) h[n++] = (hint_t){ "Enter", game_tile ? "Play" : on_atab ? "Open" : "Select" };
+        int app_tile = fi && !pg && screen == SCR_APPS &&
+                       ((fi->id >= 4200 && fi->id < 4232) || fi->id >= 300000000);
+        int detail_tile = fi && !pg && screen == SCR_APPS &&
+                          ((fi->id >= DASH_CARD_FIRST && fi->id < DASH_DEFAULT_BUTTON) || (fi->id >= 4300 && fi->id < 4364));
+        if (!(fi && fi->id == inert_focus)) h[n++] = (hint_t){ "Enter", game_tile ? "Play" : on_atab || app_tile ? "Open" : "Select" };
         if (can_play_duo(gi)) h[n++] = (hint_t){ "R", "Play Duo" };
         if (on_atab && fi->id < ATAB_CHIP0 + ATAB_APPS && atabs[atab_of_screen(screen)].n > 1) h[n++] = (hint_t){ "\xE2\x86\x90\xE2\x86\x92", "Switch" };
         int det_row = fi && !pg && screen == SCR_SETTINGS &&          // Storage rows of installed things, Engines rows
                       ((set_section == SET_ENGINES && fi->id >= 640 && fi->id < 659) ||
                        (set_section == SET_CARD && fi->id >= STO_LIST_ID && fi->id < STO_LIST_ID + sto_napps));
-        if (game_tile || det_row || (on_atab && fi->id == ATAB_STAGE)) h[n++] = (hint_t){ "I", "Details" };
+        if (game_tile || det_row || on_atab || app_tile || detail_tile) h[n++] = (hint_t){ "I", "Details" };
         h[n++] = (hint_t){ "Tab", "Tabs" };
         h[n++] = (hint_t){ "Esc", "Back" };
     }
@@ -10602,7 +10879,7 @@ static void draw_frame(const ui_input_t *in, unsigned pressed)
     }
     utb_test_drawn = 0;
     test_card_panels = test_cart_badges = 0;
-    uploads_left = 2;
+    uploads_left = host.uploads_per_frame ? (int)host.uploads_per_frame : 2;
     prefetch_idx=-1; prefetch_dist=0;
     nit = 0;
     nclip = 0;
@@ -10647,6 +10924,9 @@ static void draw_frame(const ui_input_t *in, unsigned pressed)
         case PG_SYSTEM:     draw_system_page(pg); hero = 1; break;
         case PG_LIBRARY:    draw_library(); break;
         case PG_ITEM:       draw_item_page(pg); hero = 1; break;
+#ifdef PIN_SHELL_HAS_DASHBOARDS
+        case PG_DASHBOARD:  draw_dashboard_page(pg); hero = 1; break;
+#endif
 #ifdef PIN_SHELL_HAS_LICENCE
         case PG_LICENCE:    draw_licence_page(pg); break;
         case PG_LICTEXT:    draw_lictext_page(pg, pressed); break;
@@ -10905,15 +11185,14 @@ static void pf_frame_end(uint64_t t0, uint64_t t1)
     memset(pf_us, 0, sizeof pf_us);
     memset(pf_calls, 0, sizeof pf_calls);
 }
-#ifdef PIN_PROFILE_R40
-#include "ui_handheld.h"
-#endif
 
 void ui_frame(long ms, const ui_input_t *in)
 {
     if (!up) return;
     uint64_t t0 = clock_us();
     now_ms = ms;
+    if (ui_osk_frame && ui_osk_frame(ms, in ? in->held : 0)) return;
+    if (host.poll_updates && !ui_wifi_active() && !text_active) host.poll_updates();
     if (ui_wifi_active()) { wifi_frame(in); return; }
     dt = last_ms < 0 ? 1.0f / 60 : clampf((ms - last_ms) / 1000.0f, 0.001f, 0.1f);
     static uint64_t last_t0;
@@ -10930,10 +11209,6 @@ void ui_frame(long ms, const ui_input_t *in)
     uint64_t pt = pf_now(); auto_games_poll(); pf_add(PF_AUTO, pt);
     pt = pf_now(); card_events(); pf_add(PF_CARD, pt);
     pt = pf_now(); refresh_games(); pf_add(PF_GAMES, pt);
-#ifdef PIN_PROFILE_R40
-    handheld_frame(in);
-    return;
-#endif
     pt = pf_now(); web_commands(); versions_policy(); pf_add(PF_WEB, pt);
     unsigned pressed;
     ui_input_t quiet;
@@ -11106,6 +11381,9 @@ int ui_init(int w, int h)
 void ui_suspend(void)
 {
     if (!up) return;
+    if ((osk_on || ui_wifi_active()) && ui_osk_close) ui_osk_close();
+    osk_on = osk_seen = NULL;
+    if (ui_wifi_active()) wifi_close(0);
     if (fx_trial) fx_trial_write(0);                 // a game takes the screen: not a fault
     shader_stop();
     stream_drop();

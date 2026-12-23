@@ -11,6 +11,8 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "pin_dash_services.h"
+int ui_bind_services(const struct pin_dash_services *services);
 
 enum {
     UIK_UP = 1, UIK_DOWN = 2, UIK_LEFT = 4, UIK_RIGHT = 8,
@@ -21,10 +23,11 @@ enum {
     UIK_TAB_NEXT = 256,
     UIK_PAGE_UP = 512,  // page up / down in lists (pad: LT / RT; PgUp / PgDn)
     UIK_PAGE_DOWN = 1024,
-    UIK_INFO = 2048,    // details of the focused game (pad: Y; keyboard: I)
-    UIK_ALT = 4096,     // the screen's extra action, e.g. a new sign-in code (pad: X; keyboard: R)
+    UIK_INFO = 2048,    // details of the focused item (pad: X; keyboard: I)
+    UIK_ALT = 4096,     // the screen's extra action, e.g. a new sign-in code (pad: Y; keyboard: R)
     UIK_SCROLL_UP = 8192,    // held: scroll the active text box (pad: right stick)
     UIK_SCROLL_DOWN = 16384,
+    UIK_CANCEL = 32768,    // dismiss a modal keyboard (Select)
 };
 // Storage management (Settings > Storage), set by the shell to the kernel's
 // calls (rc7 apps.manage). NULL, or a call answering UI_NOSYS, = not there
@@ -233,31 +236,19 @@ extern const ui_phone_upload_t *ui_phone_upload;
 // screensaver_run (run one now; returns when it is woken; <0 = failed) and
 // screensaver_inhibit (1 = none while a code or a job is on screen). NULL =
 // not available (no Preview button).
-/* NULL id releases the backend after the last frame has been submitted. */
-extern int (*ui_shader_frame)(const char *id, unsigned texture, float *u, float *v);
+/* The wallpaper's size: in, the share of the frame it may take and the largest picture;
+ * out, the size the host rendered (dyn = 1: chosen from the budget, so worth remembering). */
+typedef struct { float budget_ms; unsigned max_w, max_h, start_w; unsigned w, h; int dyn; } ui_shader_size_t;
+/* NULL id releases the backend after the last frame has been submitted. sz may be NULL
+ * (the host's own fixed size). */
+extern int (*ui_shader_frame)(const char *id, unsigned texture, float *u, float *v, ui_shader_size_t *sz);
 extern int (*ui_saver_preview)(const char *id);
-// Settings > Performance (kernel docs/performance.md): the kernel's clocks,
-// temperature and clock governor (pin_sys_info's OS 7.2 fields). 0 = filled.
-typedef struct {
-    int ok;                                   // the kernel reports them
-    unsigned arm_mhz, v3d_mhz;                // measured
-    int temp_mc;
-    unsigned throttled;                       // get_throttled bits
-    int mode, state;                          // governor: 0 off 1 protection 2 optimal; state 0 off 1 max 2 idle 3 recover 4 warm 5 hot 6 protect
-    unsigned arm_target, v3d_target, arm_min, arm_max, v3d_min, v3d_max;
-    unsigned arm_ceil, v3d_ceil, ov;          // this boot's limits
-    int cpu_pct, gpu_pct;                     // -1 = not known
-    unsigned flags;                           // UI_PERF_F_*
-} ui_perf_t;
-#define UI_PERF_F_REBOOT   (1u << 0)
-#define UI_PERF_F_ARMED    (1u << 1)
-#define UI_PERF_F_TRIAL    (1u << 2)
-#define UI_PERF_F_FAILED   (1u << 3)
-#define UI_PERF_F_REVERTED (1u << 4)
-#define UI_PERF_F_PROVED   (1u << 5)
-#define UI_PERF_F_NOCFG    (1u << 6)
-extern int (*ui_perf_status)(ui_perf_t *o);
-extern void (*ui_sys_restart)(void);          // restart the console (an armed overclock trial runs on it)
+// Settings > <the platform>: settings and readings the HOST declares (PPS1,
+// pin_platform_settings.h: the Pi's overclock and clock governor, pinvirt's
+// window...), drawn generically (ui_platform.inc). NULL / never bound = the
+// section says there is nothing to set.
+#include "pin_platform_settings.h"
+void ui_pset_bind(const struct pin_platform_settings_api *api);
 
 // Settings > Network uses WFI1 when available. The platform settings
 // callback remains available for advanced options and older kernels.
@@ -271,14 +262,24 @@ typedef struct {
 void ui_wifi_bind(const struct pin_wifi_api *api);
 int ui_wifi_open(void);
 int ui_wifi_active(void);
+// The keyboard and Wi-Fi overlays use X for their secondary action.
+static inline unsigned ui_pad_xy(int x, int y, int keyboard_open)
+{
+    int overlay = keyboard_open || ui_wifi_active();
+    return (x ? (overlay ? UIK_ALT : UIK_INFO) : 0) |
+           (y ? (overlay ? UIK_INFO : UIK_ALT) : 0);
+}
 extern int (*ui_open_net_settings)(void);
 extern int (*ui_net_link)(ui_net_link_t *out);
 typedef struct { char name[64], detail[48]; int rssi, icon; } ui_wifi_entry;
 enum { UI_WIFI_BUSY, UI_WIFI_LIST, UI_WIFI_KEYS, UI_WIFI_CONFIRM };
 void ui_wifi_begin(const char *title, const char *status);
 void ui_wifi_list(const ui_wifi_entry *rows, int count, int selected, const char *note);
-void ui_wifi_password(const char *preview, const char *note);
-void ui_wifi_key(int row, int unit, int span, const char *label, int focused);
+void ui_keyboard_begin(const char *title, const char *status);
+void ui_keyboard_end(void);
+extern int (*ui_osk_frame)(long ms, unsigned held);
+void ui_keyboard_preview(const char *preview, const char *note);
+void ui_keyboard_key(int row, int unit, int span, const char *label, int focused);
 void ui_wifi_end(int mode);
 
 // Web store "Install on" / "Play on" (PLATFORM_PLAN 7b). The shell runs the
@@ -365,10 +366,17 @@ extern void (*ui_osk_close)(void);
 // Dashboard settings kept between starts (a small JSON file in the shell's
 // config folder): bytes read / -1, and 0 / -1. NULL: not kept.
 /* Embedded hosts without a theme store can persist the scale independently. */
+int ui_scale_percent(void);
+void ui_scale_set(int percent);
+void ui_panel_look(int *light, uint32_t *accent, int *blur, int *dim);
 extern int (*ui_scale_load)(void);
 extern int (*ui_scale_save)(int percent);
 extern int (*ui_store_read)(const char *name, char *buf, int cap);
 extern int (*ui_store_write)(const char *name, const char *buf, int len);
+// The screensaver settings the OS uses (src/saver_cfg.h): bytes read (0 = no file: the
+// OS's defaults), < 0 on error; write 0 or < 0. NULL: ui_store's "screensaver.json".
+extern int (*ui_saver_cfg_read)(char *buf, int cap);
+extern int (*ui_saver_cfg_write)(const char *buf, int len);
 
 long ui_time_ms(void);           // ms of the last ui_frame (for the data stubs)
 

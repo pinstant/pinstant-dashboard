@@ -4,8 +4,10 @@
 // modelview/projection matrix stacks, immediate mode (glBegin/glVertex/
 // glEnd), transformation to clip space, primitive assembly into triangle
 // lists, texture objects (an RGBA8 CPU copy of every level). Consecutive
-// primitives with the same state are batched into one draw. A back-end
-// (pgl_backend.h) rasterises the batches: the V3D GPU on the Pi.
+// primitives with the same state are batched into one draw. The back-end
+// (pgl_backend.h) is pgl_client.c: the batches go to the HOST's renderer
+// through PIN_PGL_ABI (pinstant/pin_pgl.h), which rasterises them on whatever
+// GPU (or CPU) the host has. Nothing in a cart is GPU-specific.
 //
 // GPL-2.0-or-later (this project).
 
@@ -14,6 +16,7 @@
 #include <stdlib.h>
 #include <math.h>
 #include "pgl_backend.h"
+#include "pgl_client.h"
 void pin_yield(void);                       // pinstant/pin.h
 #include <pgl/pgl_fx.h>
 
@@ -49,7 +52,17 @@ static float cur_tc[2];
 #define MAX_TEX 16384
 #define FX_TEX_FIRST (MAX_TEX - 16)         // names of back-end-owned effect textures (pgl_fx.c)
 static struct pgl_tex *texs[MAX_TEX];
-static unsigned bound_tex;
+static unsigned active_unit, bound_textures[2];
+#define bound_tex bound_textures[active_unit]
+static GLenum gl_error;
+void pglm_error(GLenum e) { if (!gl_error) gl_error = e; }
+void glActiveTexture(GLenum unit)
+{
+    if (unit != GL_TEXTURE0 && unit != GL_TEXTURE1) pglm_error(GL_INVALID_ENUM);
+    else active_unit = unit - GL_TEXTURE0;
+}
+void pglm_query(GLenum pname, GLint *p) __attribute__((weak));
+void pglm_shutdown(void) __attribute__((weak));
 
 // immediate mode
 static GLenum prim = 0xFFFF;              // 0xFFFF = outside glBegin
@@ -186,7 +199,12 @@ void glGetIntegerv(GLenum pname, GLint *p)
     switch (pname) {
     case GL_VIEWPORT: for (int i = 0; i < 4; i++) p[i] = gs.vp[i]; break;
     case GL_MAX_TEXTURE_SIZE: p[0] = 2048; break;
-    default: p[0] = 0; break;
+    case GL_ACTIVE_TEXTURE: *p = GL_TEXTURE0 + active_unit; break;
+    case GL_TEXTURE_BINDING_2D: *p = bound_tex; break;
+    case GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS:
+    case GL_MAX_TEXTURE_IMAGE_UNITS: *p = 2; break;
+    case GL_MAX_VERTEX_ATTRIBS: *p = 4; break;
+    default: *p = 0; if (pglm_query) pglm_query(pname, p); break;
     }
 }
 
@@ -234,7 +252,7 @@ void glClearDepth(GLclampd d) { gs.clear_depth = (float)d; }
 void glDrawBuffer(GLenum m) { (void)m; }
 void glReadBuffer(GLenum m) { (void)m; }
 void glPixelStorei(GLenum p, GLint v) { (void)p; (void)v; }
-GLenum glGetError(void) { return GL_NO_ERROR; }
+GLenum glGetError(void) { GLenum e = gl_error; gl_error = GL_NO_ERROR; return e; }
 
 void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum type, GLvoid *pixels)
 {
@@ -245,8 +263,8 @@ void glReadPixels(GLint x, GLint y, GLsizei w, GLsizei h, GLenum format, GLenum 
 const GLubyte *glGetString(GLenum name)
 {
     switch (name) {
-    case GL_VENDOR:   return (const GLubyte *)"Pi400 Console OS";
-    case GL_RENDERER: return (const GLubyte *)"pgl on Broadcom V3D 4.2";
+    case GL_VENDOR:   return (const GLubyte *)pglc_vendor();       // the host renderer's
+    case GL_RENDERER: return (const GLubyte *)pglc_renderer();
     case GL_VERSION:  return (const GLubyte *)"1.1 pgl";
     default:          return (const GLubyte *)"";
     }
@@ -282,6 +300,7 @@ void glDeleteTextures(GLsizei n, const GLuint *ids)
     tex_gen++;
     for (int i = 0; i < n; i++) {
         unsigned id = ids[i];
+        for (int j = 0; j < 2; j++) if (bound_textures[j] == id) bound_textures[j] = 0;
         if (id == 0 || id >= FX_TEX_FIRST || !texs[id]) continue;
         struct pgl_tex *t = texs[id];
         if (batch_n && batch_st.tex == t) flush_batch();
@@ -416,16 +435,22 @@ void glTexSubImage2D(GLenum target, GLint level, GLint x, GLint y, GLsizei w, GL
 void glTexParameterf(GLenum target, GLenum p, GLfloat v)
 {
     (void)target;
-    tex_gen++;
     struct pgl_tex *t = tex_get(bound_tex);
     if (!t) return;
-    if (batch_n && batch_st.tex == t) flush_batch();
+    int *param;
     switch (p) {
-    case GL_TEXTURE_MIN_FILTER: t->min_filter = (int)v; break;
-    case GL_TEXTURE_MAG_FILTER: t->mag_filter = (int)v; break;
-    case GL_TEXTURE_WRAP_S:     t->wrap_s = (int)v; break;
-    case GL_TEXTURE_WRAP_T:     t->wrap_t = (int)v; break;
+    case GL_TEXTURE_MIN_FILTER: param = &t->min_filter; break;
+    case GL_TEXTURE_MAG_FILTER: param = &t->mag_filter; break;
+    case GL_TEXTURE_WRAP_S:     param = &t->wrap_s; break;
+    case GL_TEXTURE_WRAP_T:     param = &t->wrap_t; break;
+    default: return;
     }
+    // Reasserting sampler state is common in UI and sprite draws.
+    // It must not split a batch or invalidate an unchanged glass layer.
+    if (*param == (int)v) return;
+    if (batch_n && batch_st.tex == t) flush_batch();
+    *param = (int)v;
+    tex_gen++;
 }
 void glTexParameteri(GLenum target, GLenum p, GLint v) { glTexParameterf(target, p, (GLfloat)v); }
 
@@ -468,7 +493,7 @@ static uint64_t fx_mix_bytes(uint64_t h, const void *p, size_t n)
 }
 // One batch into the frame's hash: all that decides what it draws. Its
 // vertices went in as they were written (glEnd), from ordinary memory: the
-// frame's own vertex memory is the GPU's and slow to read back.
+// frame's own vertex memory is the host's (on the Pi, GPU memory) and slow to read back.
 static void fx_hash_draw(const struct pgl_state *st, int n)
 {
     uint64_t h = fx.hash;
@@ -603,7 +628,7 @@ unsigned pgl_fx_layer_end(void)
 static void make_state(struct pgl_state *st)
 {
     memset(st, 0, sizeof *st);
-    struct pgl_tex *t = gs.texture_2d ? (bound_tex < MAX_TEX ? texs[bound_tex] : 0) : 0;
+    struct pgl_tex *t = gs.texture_2d ? (bound_textures[0] < MAX_TEX ? texs[bound_textures[0]] : 0) : 0;
     if (t && t->levels == 0) t = 0;
     st->tex = t;
     st->variant = !t ? PGL_V_COLOR : (gs.alpha_test ? PGL_V_TEX_ATEST : PGL_V_TEX);
@@ -654,6 +679,23 @@ static void open_frame(void)
 }
 
 // ------------------------------------------------------------------ immediate mode
+void pglGetMVP(GLfloat *matrix) { mat_mul(matrix, pr[pr_top], mv[mv_top]); }
+
+struct pgl_tex *pglm_texture(unsigned unit)
+{
+    unsigned id = bound_textures[unit];
+    return id < MAX_TEX && texs[id] && texs[id]->levels ? texs[id] : 0;
+}
+
+void pglm_state(struct pgl_state *st)
+{
+    open_frame();
+    flush_batch();
+    make_state(st);
+    // A shader's uniforms and buffers can change independently of immediate draws.
+    fx.tracked = 0;
+}
+
 void glBegin(GLenum mode)
 {
     open_frame();
@@ -817,6 +859,8 @@ void pgl_shutdown(void)
     for (unsigned id = FX_TEX_FIRST; id < MAX_TEX; id++) texs[id] = 0;   // the back-end's own
     free(fx.arena);
     memset(&fx, 0, sizeof fx);
+    if (pglm_shutdown) pglm_shutdown();
+    active_unit = bound_textures[0] = bound_textures[1] = gl_error = 0;
     pglb_shutdown();
     free(imm);
     imm = 0;
@@ -827,6 +871,50 @@ void pgl_shutdown(void)
 int pgl_render_size(int w, int h) { return pglb_render_size(w, h); }
 int pgl_width(void) { return fb_w; }
 int pgl_height(void) { return fb_h; }
+
+void pin_screen_size(int *w, int *h);   /* libpin: the host's real screen mode */
+
+void pgl_init_display(int max_w, int max_h)
+{
+    int w = 0, h = 0;
+    pin_screen_size(&w, &h);
+    if (w <= 0 || h <= 0) { w = 1920; h = 1080; }
+    if (max_w > 0 && max_h > 0 && (w > max_w || h > max_h)) {
+        /* keep the screen's aspect, shrink to fit the cap */
+        if ((long)w * max_h > (long)h * max_w) { h = (int)((long)h * max_w / w); w = max_w; }
+        else { w = (int)((long)w * max_h / h); h = max_h; }
+    }
+    pgl_init(w, h);
+}
+
+float pgl_fit_viewport(int logical_w, int logical_h)
+{
+    if (logical_w <= 0 || logical_h <= 0 || fb_w <= 0 || fb_h <= 0) return 1.0f;
+    int vw = fb_w, vh = (int)((long)fb_w * logical_h / logical_w);
+    if (vh > fb_h) { vh = fb_h; vw = (int)((long)fb_h * logical_w / logical_h); }
+    glViewport((fb_w - vw) / 2, (fb_h - vh) / 2, vw, vh);
+    return (float)vw / (float)logical_w;
+}
+
+void pgl_downsample(unsigned char *p, int *w, int *h)
+{
+    int ow = *w, oh = *h, nw = ow / 2, nh = oh / 2;
+    if (nw < 1 || nh < 1) return;
+    for (int y = 0; y < nh; y++)
+        for (int x = 0; x < nw; x++) {
+            const unsigned char *a = p + ((size_t)(2 * y) * ow + 2 * x) * 4, *b = a + (size_t)ow * 4;
+            unsigned char *d = p + ((size_t)y * nw + x) * 4;
+            /* alpha-weighted so transparent texels don't darken edges */
+            unsigned al = a[3] + a[7] + b[3] + b[7];
+            for (int c = 0; c < 3; c++) {
+                unsigned v = al ? (a[c] * a[3] + a[4 + c] * a[7] + b[c] * b[3] + b[4 + c] * b[7] + al / 2) / al
+                                : (a[c] + a[4 + c] + b[c] + b[4 + c] + 2) / 4;
+                d[c] = (unsigned char)v;
+            }
+            d[3] = (unsigned char)((al + 2) / 4);
+        }
+    *w = nw; *h = nh;
+}
 
 void pgl_init(int width, int height)
 {

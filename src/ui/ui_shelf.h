@@ -21,7 +21,12 @@ static int draw_library_shelf(void)
         case SCR_HOME: section = DASH_HOME; break;
         case SCR_GAMES: section = DASH_GAMES; break;
         case SCR_SYSTEMS: section = DASH_CARTS; break;
-        case SCR_APPS: section = DASH_APPS; break;
+        case SCR_APPS:
+#ifdef PIN_SHELL_HAS_DASHBOARDS
+            // Use the shared Apps grid when there is a second section to browse.
+            if (has_service(PIN_DASH_VERSIONS) && pin_shell_dashboard_count() > 0) return 0;
+#endif
+            section = DASH_APPS; break;
         default: return 0;
     }
     static char selected[4][65];
@@ -51,6 +56,7 @@ static int draw_library_shelf(void)
     const char *action = app ? "Open" : susp_of(a->id) ? "Resume" : cloud_of(a->id) ? "Continue" : "Play";
     float y = dash_layout->actions_y;
     int play = button(10, SX, y, action, UI_ICON_PLAY, BTN_PRIMARY) == 2;
+    if (key_info && (focus == 10 || focus == 12 || focus == 15)) push_page(app ? PG_ITEM : PG_GAME, a->id);
     if (!app) {
         float x = SX + btn_w(action, UI_ICON_PLAY, 0) + TK_SPACE_2;
         x = duo_button(idx, 15, x, y);
@@ -73,8 +79,8 @@ static int draw_library_shelf(void)
         int f = card_open(id, x, y, w, g->id, g->title, 0, 0, g->format, g->format_name);
         card_info(x, y + w * 9 / 16, w, g->title, "", NULL, 0, NULL, NULL);
         card_close();
-        if (f && key_info && !app) push_page(PG_GAME, g->id);
-        if (f == 2) { idx = i; play = 1; }
+        if (f && key_info) push_page(app ? PG_ITEM : PG_GAME, g->id);
+        else if (f == 2) { idx = i; play = 1; }
     }
     if (play) {
         if (app) launch_app(apps[idx].id, apps[idx].title);

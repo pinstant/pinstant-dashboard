@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: MIT
 // pgl_backend.h - interface between the pgl GL front-end (pgl.c: state,
 // matrices, immediate mode, primitive assembly, texture objects) and a
-// rasteriser back-end: pgl_v3d.c (the V3D 4.2 GPU, on the Pi) or
-// test/quake_host/pgl_soft.c (a reference software rasteriser for host
-// tests). GPL-2.0-or-later.
+// rasteriser back-end. In this snapshot (dashboard host preview) the
+// back-end is test/support/pgl/pgl_soft.c, linked directly; in a cart it
+// is the SDK's pgl_client.c (PIN_PGL_ABI).
+// Copyright (c) 2026 The Pinstant SDK authors (relicensed MIT from the
+// Pi400ConsoleProject, same authors).
 #ifndef PGL_BACKEND_H
 #define PGL_BACKEND_H
 
@@ -67,6 +70,7 @@ void pglb_tex_update(struct pgl_tex *t, int level, int x, int y, int w, int h);
 struct pin_live_surface_api;
 int pglb_live_texture(struct pgl_tex *, const struct pin_live_surface_api *, unsigned radius, uint64_t *serial);
 struct pgl_tex *pgl_external_texture(unsigned id);
+// host back-ends: sample a GPU image in place (V3D: its GPU address)
 int pglb_import_rgba(struct pgl_tex *, uint32_t base, uint64_t bytes, unsigned w, unsigned h, int nearest);
 void pglb_tex_delete(struct pgl_tex *t);         // texture object is going away
 void pglb_end_frame(void);                      // finish + present
@@ -97,7 +101,7 @@ void pgl_swap(void);                            // end of frame (GL_EndRendering
 // a game takes the GPU over; pgl_init() brings pgl back).
 void pgl_shutdown(void);
 // If set, pglb_end_frame() hands finished frames here instead of the default
-// default present (a vsynced HVS plane via pin_abi display_commit).
+// default present (the host's display, vsynced).
 extern void (*pgl_present_override)(const void *buf, int w, int h, int pitch);
 int  pgl_width(void);
 int  pgl_height(void);

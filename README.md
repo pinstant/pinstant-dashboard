@@ -28,9 +28,15 @@ Settings, dialogs and updates. No shared library has to be installed on
 the console. An update to shared code takes effect in a shell when it
 is rebuilt and published.
 
-The Pi 400 and PC64 start with the full layout. Pocket has its own
-800 by 600 logical canvas and three-card layout. Its offline SDK adapter
-still compiles the UI from source. The Store packages target the Pi 400.
+The Pi 400, PC64, R40 and PS101 use the same screen and navigation code.
+Embedded hosts call `ui_bind_services` before `ui_init` to describe their
+Store access, delivery method, network and update services. The 4:3 host
+uses a 1920 by 1440 logical canvas. At 200% this becomes 960 by 720.
+The full and minimal Store packages target the Pi 400.
+
+Run the host preview with `UI_HOST_SERVICES=1` to check an offline
+controller profile and reject incomplete service tables. Use
+`UI_HOST_WIFI=1` to exercise the network page with a simulated radio.
 
 ## Build
 
@@ -43,9 +49,17 @@ python sdk/tools/pin.py package dashboard/minimal --locked
 ```
 
 Install Minimal Dash from the system Store with a game card present
-for the download cache. Choose **Use dashboard** to switch. You can
-also switch in **Settings > System**. The current shell stays selected
-until you confirm. Both packages stay on the system drive.
+for the download cache. **Apps > Installed dashboards** lists the local
+dashboards and their versions, including the current one. Open a card
+with A or X. On systems that support **Open once**, that action opens
+the chosen shell for one session. Restarting returns to the saved dashboard,
+including its version pin. For a permanent switch choose **Make default**. Confirm to open it immediately
+and at startup. You can also switch in **Settings > System**. Both
+packages stay on the system drive.
+
+Press **X** (keyboard **I**) on an app, native game or cart for Details.
+**Y** (keyboard **R**) opens Play Duo for supported games. A still opens
+apps and plays games. Wi-Fi keeps X for rescanning.
 
 To add a layout, point a new shell project's `pindash` dependency at
 this directory. See [pindash.h](src/ui/pindash.h) and the Minimal Dash

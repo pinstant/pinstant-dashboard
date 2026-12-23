@@ -1,5 +1,5 @@
 // The dashboard's own default background (Settings > Theme > Picture,
-// "builtin:night-city"): the project owner's night city, 1920x1080 JPEG, embedded so it
+// "builtin:night-city"): James's night city, 1920x1080 JPEG, embedded so it
 // is there before any picture has been uploaded.
 #include <stddef.h>
 #ifndef UI_BG_PATH

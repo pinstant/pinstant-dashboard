@@ -1121,8 +1121,9 @@ static int mw_cancelled(const char *id) { (void)id; return 0; }
 static void mw_hello(void) { printf("WEB hello\n"); }
 static const ui_web_t m_web = { mw_next, mw_report, mw_cancelled, mw_hello };
 static int m_launch_check(const char *id) { return find(id) < 0 ? -4 : mock_susp && !strcmp(id, "dev.pinstant.blockdrop") ? -24 : 0; }   // as PIN_LAUNCH_F_CHECK
-static int m_shader(const char *id, unsigned texture, float *u, float *v)
+static int m_shader(const char *id, unsigned texture, float *u, float *v, ui_shader_size_t *sz)
 {
+    if (sz) { sz->w = 2; sz->h = 2; sz->dyn = 0; }
     static int live;
     if (!id) { live = 0; puts("MOCK wallpaper stopped"); return 0; }
     if (!live) {
@@ -1137,20 +1138,84 @@ static int m_shader(const char *id, unsigned texture, float *u, float *v)
 }
 static int m_saver_preview(const char *id) { printf("MOCK screensaver_run %s\n", id); return 0; }
 static void m_saver_inhibit(int on) { printf("MOCK screensaver_inhibit %d\n", on); }
-// Settings > Performance on the host: a console on Mild, warm, the governor stepping down.
-static int m_perf_status(ui_perf_t *o)
+// Settings > <the platform> on the host: a PPS1 table shaped like a Pi on
+// Mild, warm, the governor stepping down (UI_PSET_PENDING=1: restart needed).
+static int32_t mps_v[4] = { 1, 1, 75, 0 };   // preset, governor, back-off, fan
+static uint32_t mps_gen = 1;
+static int mps_info(struct pin_pset_info *o)
 {
-    memset(o, 0, sizeof *o);
-    o->ok = 1; o->arm_mhz = 1900; o->v3d_mhz = 550; o->temp_mc = 75400; o->throttled = 0x20000;
-    o->mode = 1; o->state = 4; o->arm_target = 1900; o->v3d_target = 550;
-    o->arm_min = 1200; o->arm_max = 2000; o->v3d_min = 400; o->v3d_max = 600;
-    o->arm_ceil = 2000; o->v3d_ceil = 600; o->ov = 6; o->cpu_pct = 71; o->gpu_pct = 46;
-    o->flags = getenv("UI_PERF_FLAGS") ? (unsigned)atoi(getenv("UI_PERF_FLAGS")) : 0;
+    memset(o, 0, sizeof *o); o->size = sizeof *o;
+    snprintf(o->title, sizeof o->title, "Raspberry Pi 400"); snprintf(o->subtitle, sizeof o->subtitle, "Clocks, temperature and overclocking");
+    snprintf(o->note, sizeof o->note, "Mock platform settings (ui_mock_shell.c).");
     return 0;
 }
-static void m_sys_restart(void) {}
+static int mps_count(void) { return 5; }
+static int mps_describe(uint32_t i, struct pin_pset_desc *d)
+{
+    if (i >= 5) return -4;
+    memset(d, 0, sizeof *d); d->size = sizeof *d;
+    int pend = getenv("UI_PSET_PENDING") != 0;
+    switch (i) {
+    case 0: snprintf(d->id, sizeof d->id, "pi.clock_preset"); d->type = PIN_PSET_ENUM; d->option_count = 4; d->value = mps_v[0];
+        d->flags = PIN_PSET_F_REBOOT | PIN_PSET_F_CONFIRM | (pend ? PIN_PSET_F_PENDING : 0);
+        snprintf(d->label, sizeof d->label, "Clock limits"); snprintf(d->group, sizeof d->group, "Overclock");
+        snprintf(d->description, sizeof d->description, "CPU 2000 MHz \xC2\xB7 GPU 600 MHz \xC2\xB7 over_voltage 6"); snprintf(d->warning, sizeof d->warning, "Higher clocks make it hotter.");
+        break;
+    case 1: snprintf(d->id, sizeof d->id, "pi.restart"); d->type = PIN_PSET_ACTION; d->flags = pend ? 0 : PIN_PSET_F_HIDDEN;
+        snprintf(d->label, sizeof d->label, "Restart to apply"); snprintf(d->group, sizeof d->group, "Overclock"); snprintf(d->unit, sizeof d->unit, "Restart now");
+        break;
+    case 2: snprintf(d->id, sizeof d->id, "pi.governor"); d->type = PIN_PSET_ENUM; d->option_count = 3; d->value = mps_v[1]; d->flags = PIN_PSET_F_LIVE;
+        snprintf(d->label, sizeof d->label, "Clock governor"); snprintf(d->group, sizeof d->group, "When it\xE2\x80\x99s working hard");
+        break;
+    case 3: snprintf(d->id, sizeof d->id, "pi.back_off_c"); d->type = PIN_PSET_INT; d->min = 65; d->max = 80; d->step = 5; d->value = mps_v[2];
+        d->flags = PIN_PSET_F_LIVE | (mps_v[1] ? 0 : PIN_PSET_F_HIDDEN); snprintf(d->unit, sizeof d->unit, "\xC2\xB0""C");
+        snprintf(d->label, sizeof d->label, "Back off at"); snprintf(d->group, sizeof d->group, "When it\xE2\x80\x99s working hard");
+        break;
+    case 4: snprintf(d->id, sizeof d->id, "mock.fan"); d->type = PIN_PSET_BOOL; d->value = mps_v[3]; d->flags = PIN_PSET_F_LIVE;
+        snprintf(d->label, sizeof d->label, "Case fan"); snprintf(d->group, sizeof d->group, "When it\xE2\x80\x99s working hard");
+        break;
+    }
+    return 0;
+}
+static int mps_option(uint32_t i, uint32_t n, struct pin_pset_option *o)
+{
+    static const char *const pre[4] = { "Stock", "Mild", "High", "Custom" }, *const gov[3] = { "Off", "Protection", "Optimal" };
+    memset(o, 0, sizeof *o);
+    if (i == 0 && n < 4) { o->value = (int32_t)n; snprintf(o->label, sizeof o->label, "%s", pre[n]); return 0; }
+    if (i == 2 && n < 3) { o->value = (int32_t)n; snprintf(o->label, sizeof o->label, "%s", gov[n]); return 0; }
+    return -4;
+}
+static const char *const mps_ids[5] = { "pi.clock_preset", "pi.restart", "pi.governor", "pi.back_off_c", "mock.fan" };
+static int mps_get(const char *id, int32_t *v) { for (int i = 0; i < 5; i++) if (!strcmp(id, mps_ids[i])) { *v = i == 0 ? mps_v[0] : i >= 2 ? mps_v[i - 1] : 0; return 0; } return -4; }
+static int mps_set(const char *id, int32_t v)
+{
+    printf("MOCK platform setting %s = %d\n", id, (int)v);
+    for (int i = 0; i < 5; i++) if (!strcmp(id, mps_ids[i])) { if (i == 0) mps_v[0] = v; else if (i >= 2) mps_v[i - 1] = v; mps_gen++; return 0; }
+    return -4;
+}
+static int mps_apply(uint32_t *needs) { *needs = getenv("UI_PSET_PENDING") ? PIN_PSET_APPLY_REBOOT : 0; return 0; }
+static uint32_t mps_generation(void) { return mps_gen; }
+static int mps_stat_count(void) { return 4; }
+static int mps_stat(uint32_t i, struct pin_pset_stat *o)
+{
+    if (i >= 4) return -4;
+    memset(o, 0, sizeof *o); o->size = sizeof *o; o->raw = INT64_MIN;
+    switch (i) {
+    case 0: o->flags = PIN_PSET_STAT_F_HEADLINE; o->tone = PIN_PSET_TONE_WARNING;
+        snprintf(o->value, sizeof o->value, "CPU 1900 MHz \xC2\xB7 GPU 550 MHz \xC2\xB7 75.4 \xC2\xB0""C");
+        snprintf(o->detail, sizeof o->detail, "Warm: stepping down \xC2\xB7 limits 2000 / 600 MHz \xC2\xB7 over_voltage 6"); break;
+    case 1: snprintf(o->label, sizeof o->label, "CPU clock"); snprintf(o->group, sizeof o->group, "Right now"); snprintf(o->value, sizeof o->value, "1900 MHz");
+        snprintf(o->detail, sizeof o->detail, "Governor asks for 1900 \xC2\xB7 range 1200\xE2\x80\x93" "2000"); break;
+    case 2: snprintf(o->label, sizeof o->label, "Temperature"); snprintf(o->group, sizeof o->group, "Right now"); snprintf(o->value, sizeof o->value, "75.4 \xC2\xB0""C"); break;
+    case 3: snprintf(o->label, sizeof o->label, "Throttling"); snprintf(o->group, sizeof o->group, "Right now"); o->tone = PIN_PSET_TONE_WARNING;
+        snprintf(o->value, sizeof o->value, "None now \xC2\xB7 throttled earlier since start-up"); break;
+    }
+    return 0;
+}
+static const struct pin_platform_settings_api m_pset = { PIN_PLATFORM_SETTINGS_ABI, 0, sizeof m_pset, 0, mps_info, mps_count, mps_describe, mps_option,
+                                                         mps_get, mps_set, mps_apply, mps_generation, mps_stat_count, mps_stat };
 
-void ui_mock_storage_install(void) { ui_storage = &m_storage; ui_launch_quit_ok = m_quit_ok; ui_bg_list = m_bg_list; ui_bg_load = m_bg_load; ui_app_time = m_app_time; ui_phone_upload = &m_phone; ui_saver_preview = m_saver_preview; ui_shader_frame = m_shader; ui_saver_inhibit = m_saver_inhibit; ui_web = &m_web; ui_launch_check = m_launch_check; ui_app_tab = m_app_tab; ui_susp_calls = &m_susp; ui_cloud = &m_cloud; ui_perf_status = m_perf_status; ui_sys_restart = m_sys_restart; }
+void ui_mock_storage_install(void) { ui_storage = &m_storage; ui_launch_quit_ok = m_quit_ok; ui_bg_list = m_bg_list; ui_bg_load = m_bg_load; ui_app_time = m_app_time; ui_phone_upload = &m_phone; ui_saver_preview = m_saver_preview; ui_shader_frame = m_shader; ui_saver_inhibit = m_saver_inhibit; ui_web = &m_web; ui_launch_check = m_launch_check; ui_app_tab = m_app_tab; ui_susp_calls = &m_susp; ui_cloud = &m_cloud; ui_pset_bind(&m_pset); }
 
 // Small packages: the library installs them inside one poll, so no frame
 // ever sees the card busy. The generation moves (start, end), the state does not.
@@ -1522,6 +1587,7 @@ int pin_shell_store_newest(int i, struct pin_store_game *o)
     return 0;
 }
 void pin_shell_store_newest_refresh(void) {}
+void pin_shell_store_open_bridges(void) {}
 #endif
 int pin_shell_store_result(int i, struct pin_store_game *o)
 {
@@ -2154,5 +2220,12 @@ int pin_shell_dashboard_get(int i, struct pin_dashboard_info *out) {
     return 0;
 }
 int pin_shell_dashboard_install(const char *id) { (void)id; return -1; }
+int pin_shell_dashboard_can_open_once(void) { return 1; }
+int ui_mock_once_calls;
+int pin_shell_dashboard_open_once(const char *id) {
+    if (strcmp(id,selected_dashboard?"org.pinstant.dashboard":"org.pinstant.minimal-dash")) return -1;
+    ui_mock_once_calls++;
+    return 0;
+}
 int pin_shell_dashboard_select(const char *id) { selected_dashboard = !strcmp(id,"org.pinstant.minimal-dash"); return 0; }
 #endif

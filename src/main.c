@@ -23,8 +23,11 @@
 #include <pinstant/pin_debug_nav.h>
 #include <pinstant/pin_pointer.h>
 #include <pinstant/pin_live_surface.h>
+#include <pinstant/pin_platform_settings.h> // host settings for Settings > <the platform> (PPS1)
 #include <pinstant/pin_live_view.h>          // stills of suspended games + the frozen game's picture (PLV1)
 #include <pgl/pgl.h>
+#include <GL/gl.h>                        // glGetString(GL_RENDERER): what pgl opened (the renderer gate)
+#include <pgl/pgl_shader.h>
 #include "shader_bg.h"
 #include <pinstant/pin_shell_cloud.h>        // cloud suspends (proposed, agent A)
 #include <pinstant/pin_http.h>              // https:// stores (libpinhttp)
@@ -33,6 +36,7 @@
 #include "ui_shell_contract.h"
 #include "ui/pin_hints.h"                // HNT1: the controller used last (OS 7)
 #include "pin_osk.h"                     // OSK1: the OS on-screen keyboard (a copy of the kernel's)
+#include "pin_renderer_check.h"          // the host's PIN_PGL_ABI table: without it the dashboard draws nothing
 
 // ---- Settings > Storage: the kernel's rc7 storage calls (apps.manage) for
 // ui_storage. A call the kernel doesn't have yet (older kernel, or a
@@ -368,45 +372,6 @@ static int up_poll(ui_upload_t *o)
 static const ui_phone_upload_t up_calls = { up_start, up_poll, up_cancel };
 // Settings > Shaders: preview = run it now (returns when it is woken,
 // then PIN_EV_RESUMED); inhibit while a code or a job is on screen.
-// Settings > Performance: pin_sys_info with the OS 7.2 perf fields (kernel
-// docs/performance.md). The struct is size in/out: an older kernel fills the
-// first 144 bytes only, and then there is nothing to show.
-struct sysinfo_perf {
-    struct pin_sys_info_v1 {                   // the 144-byte layout
-        uint32_t size, abi_major, abi_minor, cpu_count;
-        uint64_t cpu_hz, ram_bytes;
-        char board[32], kernel_version[32], language[8];
-        uint32_t flags, _pad;
-        uint64_t _reserved[4];
-    } v1;
-    uint32_t arm_mhz, v3d_mhz;
-    int32_t  temp_mc;
-    uint32_t throttled, gov_mode, gov_state, arm_target_mhz, v3d_target_mhz;
-    uint32_t arm_min_mhz, arm_max_mhz, v3d_min_mhz, v3d_max_mhz, arm_ceiling_mhz, v3d_ceiling_mhz, over_voltage;
-    int32_t  cpu_pct, gpu_pct;
-    uint32_t perf_flags;
-};
-_Static_assert(sizeof(struct pin_sys_info_v1) == 144 && sizeof(struct sysinfo_perf) == 216, "pin_sys_info layout");
-static int perf_status(ui_perf_t *o)
-{
-    struct sysinfo_perf s;
-    memset(&s, 0, sizeof s);
-    s.v1.size = sizeof s;
-    if (__pin_abi->sys_info((struct pin_sys_info *)(void *)&s) != 0 || s.v1.size < sizeof s) { o->ok = 0; return -1; }
-    o->ok = s.arm_mhz != 0 || s.temp_mc != 0;
-    o->arm_mhz = s.arm_mhz; o->v3d_mhz = s.v3d_mhz; o->temp_mc = s.temp_mc; o->throttled = s.throttled;
-    o->mode = (int)s.gov_mode; o->state = (int)s.gov_state;
-    o->arm_target = s.arm_target_mhz; o->v3d_target = s.v3d_target_mhz;
-    o->arm_min = s.arm_min_mhz; o->arm_max = s.arm_max_mhz; o->v3d_min = s.v3d_min_mhz; o->v3d_max = s.v3d_max_mhz;
-    o->arm_ceil = s.arm_ceiling_mhz; o->v3d_ceil = s.v3d_ceiling_mhz; o->ov = s.over_voltage;
-    o->cpu_pct = s.cpu_pct; o->gpu_pct = s.gpu_pct; o->flags = s.perf_flags;
-    return 0;
-}
-static void sys_restart(void)
-{
-    pin_log("dashboard: restart (Settings > Performance)");
-    __pin_abi->sys_reboot(PIN_REBOOT_NORMAL);
-}
 
 static int saver_preview(const char *id)
 {
@@ -486,8 +451,7 @@ static void storage_setup(void)
     ui_phone_upload = &up_calls;
     if (ABI_HAS(screensaver_run)) ui_saver_preview = saver_preview;
     if (ABI_HAS(screensaver_inhibit)) ui_saver_inhibit = saver_inhibit;
-    ui_perf_status = perf_status;
-    if (ABI_HAS(sys_reboot)) ui_sys_restart = sys_restart;
+    ui_pset_bind(pin_platform_settings_get(pin_boot_info()));   // Settings > <the platform> (PPS1)
 
     if (ABI_HAS(sys_open_page)) ui_open_net_settings = open_net_settings;
     if (ABI_HAS(net_info)) ui_net_link = net_link;
@@ -515,6 +479,21 @@ static int store_read(const char *name, char *buf, int cap)
     return r < 0 ? -1 : (int)(r > cap ? cap : r);
 }
 static int store_write(const char *name, const char *buf, int len) { return pin_save_write(name, buf, (size_t)len) < 0 ? -1 : 0; }
+
+// Screensaver settings: the system drive's config/screensaver.json, the file the OS's
+// idle timer reads, not the save root (a shell cart's is on the card). saver_cfg.h.
+#include "saver_cfg.h"
+static int sys_present(void)
+{
+    const struct pin_abi *a = pin_abi();
+    struct pin_stat st;
+    return a && a->fs_stat && a->fs_stat(PIN_ROOT_SYSTEM, "config", &st) == 0;
+}
+static void *sys_read(const char *path, size_t *len) { return pin_shell_file_read(PIN_ROOT_SYSTEM, path, len); }
+static int sys_write(const char *path, const void *d, size_t len) { return pin_shell_file_write(PIN_ROOT_SYSTEM, path, d, len); }
+static const struct saver_cfg_io saver_io = { sys_present, sys_read, sys_write, store_read, store_write };
+static int saver_read(char *buf, int cap) { return saver_cfg_read(&saver_io, buf, cap); }
+static int saver_write(const char *buf, int len) { return saver_cfg_write(&saver_io, buf, len); }
 
 // Held state comes from the kernel (input_keys / input_pad), not from
 // libpin's event-built copy: when the kernel's event queue is full it drops
@@ -930,8 +909,7 @@ static unsigned held_actions(const unsigned char report[8])
         if ((v & (UIK_LEFT | UIK_RIGHT)) == (UIK_LEFT | UIK_RIGHT)) v &= ~(unsigned)(UIK_LEFT | UIK_RIGHT);
         if (pad_btn(s, &st, PIN_PAD_A) || pad_btn(s, &st, PIN_PAD_START)) v |= UIK_OK;
         if (pad_btn(s, &st, PIN_PAD_B)) v |= UIK_BACK;
-        if (pad_btn(s, &st, PIN_PAD_Y)) v |= UIK_INFO;               // Y: details
-        if (pad_btn(s, &st, PIN_PAD_X)) v |= UIK_ALT;                // X: the screen's extra action
+        v |= ui_pad_xy(pad_btn(s, &st, PIN_PAD_X), pad_btn(s, &st, PIN_PAD_Y), 0);
         if (pad_btn(s, &st, PIN_PAD_BACK)) v |= UIK_TAB;
         if (pad_btn(s, &st, PIN_PAD_LB)) v |= UIK_TAB_PREV;          // bumpers: previous / next tab
         if (pad_btn(s, &st, PIN_PAD_RB)) v |= UIK_TAB_NEXT;
@@ -1095,8 +1073,39 @@ static int stay_set(int on)
     return 0;
 }
 
+// The dashboard's renderer gate (docs/CONSOLE-UPDATE-PLAN.md R3 / S1.3 / T7).
+// A host with no PIN_PGL_ABI table (OS 7.4.0 and older) starts us, draws
+// nothing and never says so; a host that serves the table can still refuse at
+// open(), which pgl swallows (ugfx_init ignores pgl_init's result). Either way
+// the screen is blank, so we exit with a negative code instead: the OS counts
+// it as a crash, and three of them reach recovery with the previous version
+// offered, with no 2-second limit (see pin_renderer_check.h).
+//
+// Both halves run before ui_init(), before any store, storage, network, worker
+// or settings code: ui_init() arms "fx_trial" on the card (fx_trial_check),
+// and leaving after that would turn the player's effects down on the next
+// start. The renderer is proved by opening it here with pgl_init() and closing
+// it again with pgl_shutdown(); ui_init() opens it a second time, which pgl
+// supports (pglb_init closes what is open, and the host's open() calls
+// close_all() first). A host that serves a renderer takes the same path as
+// before, one open/close at startup.
+static void renderer_gate(const struct pin_boot *b)
+{
+    if (!pin_renderer_ok(b)) {
+        pin_logl(PIN_LOG_ERROR, "dashboard: this host has no pgl renderer (no PIN_PGL_ABI table); exiting (%d) so the console falls back to the previous dashboard", PIN_RENDERER_EXIT);
+        pin_exit(PIN_RENDERER_EXIT);
+    }
+    pgl_init(DASH_W, DASH_H);                 // opens the host's renderer, or logs and opens nothing
+    if (!pin_renderer_opened((const char *)glGetString(GL_RENDERER))) {
+        pin_logl(PIN_LOG_ERROR, "dashboard: the host refused the renderer (pgl opened nothing); exiting (%d) so the console falls back to the previous dashboard", PIN_RENDERER_EXIT);
+        pin_exit(PIN_RENDERER_EXIT);
+    }
+    pgl_shutdown();                           // ui_init() opens it again
+}
+
 int pin_dashboard_run(const struct pin_dash_layout *layout)
 {
+    renderer_gate(pin_boot_info());        // first: nothing is read or written before this
     pin_dashboard_set_layout(layout);
     const struct pin_boot *b = pin_boot_info();
     const struct pin_debug_nav_api *debug_nav = b && b->get_abi ?
@@ -1110,7 +1119,10 @@ int pin_dashboard_run(const struct pin_dash_layout *layout)
     ui_clock_us = clock_us;
     ui_store_read = store_read;
     ui_store_write = store_write;
-    ui_shader_frame = shader_bg_frame;
+    ui_saver_cfg_read = saver_read;
+    ui_saver_cfg_write = saver_write;
+    if (pgl_shader_available())          // shader wallpapers: run by the host through pgl
+        ui_shader_frame = shader_bg_frame;
     storage_setup();
     osk_setup(b);
     if (osk && b && b->get_abi)
@@ -1127,7 +1139,7 @@ int pin_dashboard_run(const struct pin_dash_layout *layout)
     live_setup(b);
     back_from_game();
     // "Keep games running in the background" (Settings > System, on by
-    // default; the project owner 2026-12-12: opt-out). The kernel's stay call (PIN_LAUNCH_F_STAY, OS 7) carries it:
+    // default; James 2026-12-12: opt-out). The kernel's stay call (PIN_LAUNCH_F_STAY, OS 7) carries it:
     // on, the dashboard stays loaded behind the games it starts and a game
     // put away with Home plays on in its card; off, both are as in OS 6. Said
     // at every start (the kernel keeps it while we are gone); a kernel that

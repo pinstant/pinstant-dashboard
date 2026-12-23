@@ -21,7 +21,7 @@ if [ "${MINIMAL_DASH:-0}" = 1 ]; then
   "$CC" $CF -c "$R/minimal/main.c" -o "$O/obj/minimal.o"
   OBJS="$O/obj/minimal.o"
 fi
-for f in $R/test/support/pgl/pgl.c $R/test/support/pgl/pgl_fx.c $R/test/support/pgl/pgl_soft.c $R/src/ui/ui.c $R/src/ui/ui_gfx.c $R/src/ui/ui_logos.c $R/src/ui/ui_qr.c $R/src/ui/pin_hints.c $R/src/ui/ui_mock_shell.c $R/src/ui/ui_bg_builtin.c ui_host.c; do
+for f in $R/test/support/pgl/pgl.c $R/test/support/pgl/pgl_fx.c $R/test/support/pgl/pgl_soft.c $R/test/support/pgl/pgl_host_stubs.c $R/src/ui/ui.c $R/src/ui/ui_gfx.c $R/src/ui/ui_logos.c $R/src/ui/ui_qr.c $R/src/ui/pin_hints.c $R/src/ui/ui_mock_shell.c $R/src/ui/ui_bg_builtin.c ui_host.c; do
   o=$O/obj/$(basename $f .c).o; "$CC" $CF -c $f -o $o; OBJS="$OBJS $o"; done
 o=$O/obj/ui_atlas.o
 [ $o -nt $R/src/ui/ui_atlas.c ] || "$CC" -O1 -c $R/src/ui/ui_atlas.c -o $o

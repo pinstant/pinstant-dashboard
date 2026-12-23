@@ -15,7 +15,6 @@
   "sources": [
     "src/main.c",
     "src/shader_bg.c",
-    "src/shader/se_core.c",
     "src/ui/ui.c",
     "src/ui/ui_gfx.c",
     "src/ui/ui_atlas.c",

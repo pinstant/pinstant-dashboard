@@ -3,8 +3,8 @@
   "manifest": {
     "id": "org.pinstant.dashboard",
     "title": "Pinstant Dashboard",
-    "version": 52,
-    "version_name": "34.0.0",
+    "version": 61,
+    "version_name": "34.4.2",
     "creator": {
       "id": "pinstant",
       "name": "Pinstant"
@@ -57,7 +57,8 @@
       "apps.manage",
       "net",
       "saves.all",
-      "system"
+      "system",
+      "shell"
     ],
     "channel": "dev"
   },
@@ -67,7 +68,6 @@
     ],
     "libs": [
       "pgl",
-      "pinvulkan",
       "pinshell",
       "pinhttp",
       "pinsys"
