@@ -3,8 +3,8 @@
   "manifest": {
     "id": "org.pinstant.dashboard",
     "title": "Pinstant Dashboard",
-    "version": 61,
-    "version_name": "34.4.2",
+    "version": 62,
+    "version_name": "34.4.3",
     "creator": {
       "id": "pinstant",
       "name": "Pinstant"
